@@ -10,17 +10,23 @@ When a worker dies, the reader sees a pause. It is four waits in a row:
     replay   the replacement reads the log to rebuild its memory
 
 `replay` pays all four, and the last two grow with the conversation. `spare`
-has its layers loaded and its memory almost full, so it skips `load` and has
-only the last token or so to send and replay.
+and `follow` have the layers loaded already. They only send and replay what the
+spare has not seen yet: one token for `spare`, at most one batch for `follow`.
 
-A warm spare isn't free though: after every token the new memory has to travel
-to it, whether anybody dies or not. So first ask if the pause of `replay` is
-short enough for you. Only if it isn't, a spare is worth paying for.
+That isn't free. While nobody dies, something has to be sent to the spare for
+every single token:
+
+    replay   nothing
+    follow   the grid that the stage reads, once
+    spare    the memory that the stage makes, twice (worker to us, us to spare)
+
+So the advice is: take the method that sends the least, as long as its pause is
+short enough for you.
 
 Nothing here looks at the network or runs the model. The sizes come from the
-model's config.json. The speeds have to be measured on your machine once
-(bench/run.py does it), and bench/run.py also checks these predictions against
-real pauses.
+model's config.json. The speeds have to be measured on your machine once. That
+is the experiment `speeds` in bench/run.py, and bench/predict.py checks these
+predictions against real pauses.
 """
 
 import json
@@ -29,16 +35,15 @@ from pathlib import Path
 
 BYTES_PER_NUMBER = 4  # float32
 
+METHODS = ("replay", "follow", "spare")
+
 # How often recovery sends something and waits for the answer. Each time costs
 # one trip there and one trip back.
 ROUND_TRIPS = {
     "replay": 4,  # hello, load, start, run
-    "spare": 1,   # run (the spare was connected and prepared long ago)
+    "follow": 1,  # run (the spare was connected and prepared long ago)
+    "spare": 1,   # run
 }
-
-# The token that was being read when the worker died. Nobody has its memory
-# yet, so even a warm spare has to read that one.
-SPARE_IS_MISSING = 1
 
 
 @dataclass
@@ -69,7 +74,7 @@ class Speeds:
 
 @dataclass
 class Network:
-    delay: float = 0.0        # seconds, one way
+    delay: float = 0.0         # seconds, one way
     mbps: float | None = None  # None: so fast that it doesn't matter
 
     def seconds(self, size):
@@ -87,6 +92,18 @@ class Setup:
     speeds: Speeds
     network: Network
     notice: float      # seconds: near 0 if the connection closes, else the patience
+    batch: int = 16    # how many tokens `follow` collects before it sends them
+
+
+def tokens_to_replay(setup, method, tokens):
+    """How many tokens the replacement still has to read, if `tokens` are in the log."""
+    if method == "replay":
+        return tokens
+    if method == "follow":
+        return min(tokens, setup.batch)  # at most: we plan for the worst moment
+    if method == "spare":
+        return min(tokens, 1)  # the token that was being read when the worker died
+    raise ValueError(f"no prediction for method {method!r}")
 
 
 def predict_pause(setup, method, tokens):
@@ -94,13 +111,8 @@ def predict_pause(setup, method, tokens):
 
     Returns the four parts and their `total`.
     """
-    if method == "spare":
-        to_load, to_replay = 0, min(tokens, SPARE_IS_MISSING)
-    elif method == "replay":
-        to_load, to_replay = setup.layers, tokens
-    else:
-        raise ValueError(f"no prediction for method {method!r}")
-
+    to_replay = tokens_to_replay(setup, method, tokens)
+    to_load = setup.layers if method == "replay" else 0
     speeds, network = setup.speeds, setup.network
     # The grid goes out, and one of the same size comes back as the answer.
     traffic = 2 * to_replay * setup.sizes.grid
@@ -114,28 +126,29 @@ def predict_pause(setup, method, tokens):
     return parts
 
 
-def spare_cost_per_token(setup):
-    """Extra seconds each token takes because a spare is kept warm.
-
-    The new memory travels twice: from the worker to the coordinator, and from
-    there to the spare. Only the first trip holds up the answer. The second one
-    happens in the background, while the next token is being made.
-    """
-    memory = setup.layers * setup.sizes.memory_per_layer
-    return setup.network.seconds(memory)
+def spare_bytes_per_token(setup, method):
+    """What has to be sent for each token to keep a spare ready, while nobody dies."""
+    return {
+        "replay": 0,
+        "follow": setup.sizes.grid,
+        "spare": 2 * setup.layers * setup.sizes.memory_per_layer,
+    }[method]
 
 
-def break_even_tokens(setup, tokens):
-    """A spare saves time if a death comes more often than once in this many tokens.
+def break_even_tokens(setup, method, tokens):
+    """A ready spare saves time if a death comes more often than once in this many tokens.
 
-    One death with a spare is shorter by `saved` seconds. Every token without a
-    death is longer by `cost` seconds. They cancel out after saved / cost tokens.
+    One death is shorter by `saved` seconds. Every token without a death costs
+    `cost` seconds of sending. They cancel out after saved / cost tokens.
+
+    We count all sending as if somebody had to wait for it. That is the worst
+    case: all laptops on one Wi-Fi, where only one can talk at a time.
     """
     saved = (predict_pause(setup, "replay", tokens)["total"]
-             - predict_pause(setup, "spare", tokens)["total"])
-    cost = spare_cost_per_token(setup)
+             - predict_pause(setup, method, tokens)["total"])
+    cost = setup.network.seconds(spare_bytes_per_token(setup, method))
     if cost == 0:
-        return float("inf")  # keeping the spare warm is free, so always worth it
+        return float("inf")  # sending costs nothing here, so always worth it
     return max(0.0, saved / cost)
 
 
@@ -144,16 +157,16 @@ def choose(setup, tokens, longest_pause):
 
     Returns the method and one sentence that says why.
     """
-    replay = predict_pause(setup, "replay", tokens)["total"]
-    spare = predict_pause(setup, "spare", tokens)["total"]
-    limit = f"{longest_pause:.1f} s you allow"
+    def cost(method):
+        return spare_bytes_per_token(setup, method)
 
-    if replay <= longest_pause:
-        return "replay", (f"Replay should pause for about {replay:.1f} s, which is within the "
-                          f"{limit}, and it costs nothing while nobody dies.")
-    if spare <= longest_pause:
-        return "spare", (f"Replay would pause for about {replay:.1f} s, longer than the {limit}, "
-                         f"but a warm spare should need only {spare:.1f} s.")
-    best = "spare" if spare < replay else "replay"
-    return best, (f"Neither method fits in the {limit}, so this is the shorter one: "
-                  f"about {min(spare, replay):.1f} s instead of {max(spare, replay):.1f} s.")
+    pauses = {method: predict_pause(setup, method, tokens)["total"]
+              for method in sorted(METHODS, key=cost)}
+    for method, pause in pauses.items():  # the one that sends the least comes first
+        if pause <= longest_pause:
+            return method, (f"{method} should pause for about {pause:.1f} s, which is within the "
+                            f"{longest_pause:.1f} s you allow, and it sends "
+                            f"{cost(method) / 1000:.1f} KB extra for each token.")
+    best = min(pauses, key=pauses.get)
+    return best, (f"No method fits in the {longest_pause:.1f} s you allow, so this is the one with "
+                  f"the shortest pause: {best}, about {pauses[best]:.1f} s.")

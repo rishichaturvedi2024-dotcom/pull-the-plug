@@ -28,16 +28,17 @@ class Refused(Exception):
 
 
 class Worker:
-    def __init__(self, model_path, layers=None):
+    def __init__(self, model_path, layers=None, threads=None):
         self.model_path = model_path
+        self.threads = threads  # processor cores to use, or None for all
         self.shard = Shard(model_path, *layers) if layers else None
         self.run_number = 0
         # Two connections could ask for work at the same moment. The lock
         # makes the second one wait, so the memory never gets mixed up.
         self.lock = threading.Lock()
         self.jobs = {
-            "hello": self.hello, "load": self.load, "start": self.start,
-            "run": self.run, "memory": self.memory, "ping": self.ping,
+            "hello": self.hello, "ping": self.ping, "load": self.load, "start": self.start,
+            "run": self.run, "memory": self.memory, "forget": self.forget,
         }
 
     def answer(self, header, grid):
@@ -70,15 +71,24 @@ class Worker:
             self.shard = Shard(self.model_path, first, last)
         return [({"type": "loaded", "seconds": time.perf_counter() - began}, None)]
 
+    # From here on, a message can carry "talk", the number of its conversation.
+
     def start(self, header, grid):
+        return self.empty_memory(header, "started")
+
+    def forget(self, header, grid):
+        return self.empty_memory(header, "forgotten")
+
+    def empty_memory(self, header, answer):
         with self.lock:
             self.check_sender(header)
-            self.shard.reset()
             self.run_number = header["run"]
-        return [({"type": "started"}, None)]
+            self.shard.reset(header.get("talk", 0))
+        return [({"type": answer}, None)]
 
     def run(self, header, grid):
         began = time.perf_counter()
+        talk, position = header.get("talk", 0), header["position"]
         with self.lock:
             self.check_sender(header)
             self.check_position(header)
@@ -86,23 +96,26 @@ class Worker:
             if grid is None or grid.dim() != 3 or grid.shape[0] != 1 or grid.shape[1] == 0 or grid.shape[2] != width:
                 raise Refused(f"expected a grid of shape [1, tokens, {width}]")
             self.run_number = header["run"]
-            output = self.shard.run(grid)
-            about = {"run": header["run"], "position": header["position"]}
+            output = self.shard.run(grid, talk)
+            if not header.get("want_output", True):
+                output = None  # a warm spare only reads to fill its memory
+            about = {"run": header["run"], "position": position}
             seconds = time.perf_counter() - began
             answers = [({"type": "result", "seconds": seconds, **about}, output)]
             if header.get("want_memory"):
-                answers.append(({"type": "memory", **about}, self.shard.memory_since(header["position"])))
+                answers.append(({"type": "memory", **about}, self.shard.memory_since(position, talk)))
         return answers
 
     def memory(self, header, grid):
+        talk = header.get("talk", 0)
         with self.lock:
             self.check_sender(header)
             self.check_position(header)
             if grid is None or grid.dim() != 5 or list(grid.shape) != self.shard.memory_shape(grid.shape[3]):
                 raise Refused("this memory does not fit my layers")
             self.run_number = header["run"]
-            self.shard.add_memory(grid)
-            return [({"type": "stored", "seen": self.shard.seen}, None)]
+            self.shard.add_memory(grid, talk)
+            return [({"type": "stored", "seen": self.shard.seen_by(talk)}, None)]
 
     def check_sender(self, header):
         """Is this message from now, and meant for the layers we hold?
@@ -120,12 +133,15 @@ class Worker:
 
     def check_position(self, header):
         """The new tokens must follow directly after the ones in memory."""
-        if header["position"] != self.shard.seen:
-            raise Refused(f"position {header['position']} does not fit, I have seen {self.shard.seen} tokens")
+        seen = self.shard.seen_by(header.get("talk", 0))
+        if header["position"] != seen:
+            raise Refused(f"position {header['position']} does not fit, I have seen {seen} tokens")
 
 
 def serve(worker, sock):
     """Answer one connection until the other side hangs up."""
+    if worker.threads:
+        torch.set_num_threads(worker.threads)  # this only counts for the thread that calls it
     with sock:
         try:
             send_at_once(sock)
@@ -169,11 +185,9 @@ def main():
     parser.add_argument("--parent", type=int, help="stop when the program with this process ID is gone")
     options = parser.parse_args()
 
-    if options.threads:
-        torch.set_num_threads(options.threads)
     parent = psutil.Process(options.parent) if options.parent else None
     try:
-        listen(Worker(options.model, options.layers), options.host, options.port, parent)
+        listen(Worker(options.model, options.layers, options.threads), options.host, options.port, parent)
     except KeyboardInterrupt:
         pass  # Ctrl+C is the normal way to stop a worker
 

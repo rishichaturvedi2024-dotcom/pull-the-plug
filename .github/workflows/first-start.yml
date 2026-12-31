@@ -1,0 +1,26 @@
+name: first start
+
+# Started by hand. Does what a new user does on a fresh Windows computer:
+# double-click start.bat, wait for the dashboard, ask, and pull a plug.
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install websockets
+      - name: Double-click start.bat and use the page
+        shell: pwsh
+        run: |
+          Start-Process cmd -ArgumentList "/c start.bat" -RedirectStandardOutput start.log -RedirectStandardError problems.log
+          python tests/try_dashboard.py
+      - name: What start.bat said
+        if: always()
+        shell: pwsh
+        run: Get-Content start.log, problems.log -Tail 40

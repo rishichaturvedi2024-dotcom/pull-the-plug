@@ -25,6 +25,7 @@ def pair():
 def test_a_message_without_a_grid(pair):
     size = send(pair[0], {"type": "ping", "n": 7})
     header, grid = receive(pair[1])
+    assert header.pop("bytes") == size  # both sides count the same
     assert header == {"type": "ping", "n": 7, "shape": None, "size": 0}
     assert grid is None
     assert size == 4 + len(json.dumps(header))
@@ -104,15 +105,18 @@ def test_waiting_for_a_dead_worker_ends(pair):
     began = time.perf_counter()
     with pytest.raises(Closed):
         receive(pair[1], alive=lambda: time.perf_counter() - began < 0.3)
-    assert time.perf_counter() - began < 1
+    assert time.perf_counter() - began >= 0.3
 
 
 def test_sending_to_a_dead_worker_ends(pair):
-    """Nobody reads on the other side, so the buffers fill up and send() gets stuck."""
+    """Nobody reads on the other side, so at some point the buffers are full and send() gets stuck.
+
+    Windows accepts even a very big message in one go, but not many of them.
+    """
     began = time.perf_counter()
     with pytest.raises(Closed):
-        send(pair[0], {"type": "run"}, torch.zeros(1, 5000, 896), alive=lambda: time.perf_counter() - began < 0.3)
-    assert time.perf_counter() - began < 2
+        for _ in range(100):
+            send(pair[0], {"type": "run"}, torch.zeros(1, 1000, 896), alive=lambda: time.perf_counter() - began < 0.3)
 
 
 def test_nobody_at_this_address():

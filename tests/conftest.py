@@ -4,6 +4,7 @@ import random
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from plug.coordinator import Coordinator  # noqa: E402
+from plug.heartbeat import Link  # noqa: E402
 from plug.local import LocalCluster  # noqa: E402
-from plug.recover import find_worker  # noqa: E402
 from tests.tiny_model import QUESTION, library_answer, save_tiny_model  # noqa: E402
 
 
@@ -48,9 +49,6 @@ class Crew:
     SIZE = 6    # programs that run at the same time
     NEEDED = 5  # for one test: three stages and two spares
 
-    every, patience = 0.2, 1.0  # find_worker() reads these three, as it does from a coordinator
-    layers = [[0, 1], [2, 3], [4, 5]]
-
     def __init__(self, model_path):
         self.model_path = model_path
         self.cluster = LocalCluster(model_path, stages=1, spares=self.SIZE - 1, threads=1)
@@ -62,10 +60,12 @@ class Crew:
         for address in list(self.frozen):
             self.cluster.wake(address)
         self.frozen.clear()
-        wait_until(lambda: len(self.living()) >= self.NEEDED, seconds=60)
+        wait_until(lambda: len(self.living()) >= self.NEEDED)
         addresses = self.living()
-        for stage, address in enumerate(addresses[:3]):
-            find_worker(self, [address], stage).close()
+        for address, layers in zip(addresses, ([0, 1], [2, 3], [4, 5])):
+            with closing(Link(address, every=0.2, patience=30)) as link:
+                if link.layers != layers:
+                    link.load(layers)
         return addresses
 
     def living(self):
@@ -83,12 +83,18 @@ class Crew:
 
     def _hire(self):
         try:
-            self.pool.append(self.cluster.start_spare())
+            address = self.cluster.start_spare()
         except RuntimeError:
-            pass  # the tests are over and the cluster has closed
+            return  # the tests are over and the cluster has closed
+        # The system may give a new program the port of a dead one. Then the
+        # address is in the pool already, and it must not be there twice.
+        self.frozen.discard(address)
+        if address not in self.pool:
+            self.pool.append(address)
 
 
-def wait_until(condition, seconds=5):
+def wait_until(condition, seconds=60):
+    """Wait as long as it takes. The limit only ends a test that would never end."""
     deadline = time.time() + seconds
     while not condition():
         assert time.time() < deadline, "this took too long"
@@ -104,10 +110,15 @@ def crew(model_path):
 
 @pytest.fixture
 def make_team(crew):
-    """Build coordinators on top of the crew: three stages, and up to two other workers as spares."""
+    """Build coordinators on top of the crew: three stages, and up to two other workers as spares.
+
+    A kill is noticed at once, whatever the patience is. Only a freeze needs
+    it. So the usual patience here is long, and a slow computer does not make
+    healthy workers look dead.
+    """
     teams = []
 
-    def make(spares=2, on_event=None, **options):
+    def make(spares=2, on_event=None, patience=5.0, kind=Coordinator, **options):
         def listener(event):
             events.append(event)
             if on_event:
@@ -115,7 +126,8 @@ def make_team(crew):
 
         events = []
         addresses = crew.ready()
-        team = Coordinator(crew.model_path, addresses[:3], addresses[3:3 + spares], on_event=listener, **options)
+        team = kind(crew.model_path, addresses[:3], addresses[3:3 + spares],
+                    on_event=listener, patience=patience, **options)
         team.events = events
         teams.append(team)
         return team
@@ -142,6 +154,47 @@ def before_sending(team, stage, token, action):
                 action()
 
     team.log.add = add
+
+
+class Accident:
+    """What goes wrong in one random case: a first death, and perhaps a second one.
+
+    test_kills.py and test_line.py use it. `case` has the keys stage, how and extra.
+    """
+
+    EXTRAS = ["nothing else", "straight after", "during recovery"]
+
+    def __init__(self, crew, case, dice):
+        self.crew, self.case, self.dice = crew, case, dice
+        self.team = None  # set this before you ask the first question
+        self.recoveries = []
+        self.used = set()
+
+    def happen(self):
+        """The first death, at some moment within the next hundredth of a second."""
+        victim = self.team.links[self.case["stage"]].address
+        soon(lambda: getattr(self.crew, self.case["how"])(victim), dice=self.dice)
+
+    def listen(self, event):
+        """Give this to the team as on_event. It causes the second death."""
+        if event["type"] == "recovered":
+            self.recoveries.append(event)
+            if len(self.recoveries) == 1 and self.case["extra"] == "straight after":
+                soon(lambda: self.crew.kill(event["address"]), dice=self.dice)
+        if event["type"] == "dead" and not self.recoveries and self.case["extra"] == "during recovery":
+            # Either the worker that is about to help us, or one that still did its job.
+            bystander = self.team.links[(event["stage"] + 1) % 3].address
+            second = self.dice.choice([*self.team.spares[:1], bystander])
+            soon(lambda: self.crew.kill(second), dice=self.dice)
+
+    def start_local(self, first, last):
+        """Hand out a program that already runs. Starting a real one here would take seconds."""
+        with self.team.lock:
+            taken = {link.address for link in self.team.links} | set(self.team.spares) | self.used
+            wait_until(lambda: set(self.crew.living()) - taken)
+            address = (set(self.crew.living()) - taken).pop()
+            self.used.add(address)
+        return address
 
 
 def soon(action, most=0.01, dice=random):

@@ -10,4 +10,4 @@ python -c "from huggingface_hub import snapshot_download as d; d('Qwen/Qwen2.5-0
 python -m plug.demo
 ```
 
-How it works: [docs/DESIGN.md](docs/DESIGN.md)
+How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

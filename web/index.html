@@ -12,7 +12,8 @@
     3. JavaScript  listens to web/server.py and draws what it hears
 
   The server sends every event the moment it happens. The JavaScript keeps a "picture" of
-  how things stand, changes it a little with every event, and draws it again.
+  how things stand, changes it a little with every event, and draws it again. One answer
+  or three at once are drawn by the same code: a picture holds a list of "talks".
 -->
 <html lang="en">
 <head>
@@ -77,6 +78,8 @@ h1, h2, p, ul { margin: 0; padding: 0; }
   border-radius: 6px;
 }
 
+#status:focus { outline: none; }        /* only focused by keepFocus(), there is nothing to press */
+
 .only-for-screen-readers {
   position: absolute;
   top: 0;
@@ -93,19 +96,24 @@ main {
   display: grid;
   grid-template-columns: minmax(28px, 1fr) 304px 56px minmax(0, 900px) minmax(28px, 1fr);
   grid-template-rows: 1fr auto var(--sockets-height);
+  grid-template-areas:
+    ". ask    . answer  ."
+    ". ask    . story   ."
+    ". method . sockets .";
   min-height: 100vh;
   min-height: 100dvh;
 }
-.ask     { grid-area: 1 / 2 / 3 / 3; padding: 32px 0 8px; }
-.answer  { grid-area: 1 / 4; padding: 32px 0 0 var(--gutter); }
-.story   { grid-area: 2 / 4; padding: 20px 0 24px var(--gutter); }
-.method  { grid-area: 3 / 2; padding: 24px 0 0; }
-.sockets { grid-area: 3 / 4; }
+.ask     { grid-area: ask; padding: 32px 0 20px; }
+.answer  { grid-area: answer; padding: 32px 0 0; }
+.story   { grid-area: story; padding: 20px 0 24px var(--gutter); }
+.method  { grid-area: method; padding: 24px 0 0; }
+.sockets { grid-area: sockets; }
 
 /* The painted lower half of the wall, from edge to edge. */
 main::after {
   content: "";
-  grid-area: 3 / 1 / 4 / -1;
+  grid-row: sockets;
+  grid-column: 1 / -1;
   background: var(--paint);
 }
 
@@ -119,14 +127,17 @@ main::after { z-index: 1; }
   z-index: 1;
   background: var(--wall);
 }
-.answer { display: flex; flex-direction: column; }
 
 /* ---- Asking ---- */
 
 h1 { font-size: 2rem; font-weight: 700; line-height: 1.1; letter-spacing: -0.01em; }
-.what-is-this { margin-top: 10px; color: var(--ink-soft); font-size: 1.0625rem; }
+/* The title, and a link to what is below the sockets. */
+.top { display: flex; justify-content: space-between; align-items: baseline; }
+a { color: var(--button); font-weight: 600; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+a:hover { text-decoration-thickness: 2px; }
+.what-is-this { margin-top: 8px; color: var(--ink-soft); font-size: 1.0625rem; }
 
-form { margin-top: 28px; }
+form { margin-top: 20px; }
 label[for="question"] { display: block; margin-bottom: 6px; font-weight: 600; }
 .box { display: grid; gap: 10px; }
 input[type="text"] {
@@ -153,8 +164,8 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
   font-weight: 600;
   cursor: pointer;
 }
-.button:hover { background: var(--button-hover); border-color: var(--button-hover); }
-.button:active { background: var(--ink); border-color: var(--ink); }
+.button:not([aria-disabled="true"]):hover { background: var(--button-hover); border-color: var(--button-hover); color: #fff; }
+.button:not([aria-disabled="true"]):active { background: var(--ink); border-color: var(--ink); color: #fff; }
 
 /* aria-disabled and not "disabled": the button stays reachable, and pressing it makes
    the server explain why it cannot be used right now. */
@@ -165,13 +176,13 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
   cursor: default;
 }
 
-.examples { margin-top: 20px; }
+.examples { margin-top: 14px; }
 .examples p { color: var(--ink-soft); }
 .example {
   display: block;
   width: 100%;
-  min-height: 44px;
-  padding: 4px 0;
+  min-height: 32px;
+  padding: 2px 0;
   border: 0;
   background: none;
   color: var(--button);
@@ -186,11 +197,18 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
 .example:hover { text-decoration-thickness: 2px; }
 .example[aria-disabled="true"] { color: var(--ink-soft); text-decoration: none; cursor: default; }
 
+/* The second way to ask. It is filled, because an outline alone means "not now" here. */
+.ask-three:not([aria-disabled="true"]):not(:hover):not(:active) { background: var(--paint); color: var(--ink); }
+.examples .ask-three { width: 100%; margin-top: 8px; }
+@media (pointer: coarse) { .example { min-height: 44px; } }
+
 .notice:empty { display: none; }
 .notice { margin-top: 10px; font-weight: 600; }
 
-/* ---- The answer ---- */
+/* ---- The answer, or several side by side ---- */
 
+.answer { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 24px; }
+.talk { position: relative; display: flex; flex-direction: column; padding-left: var(--gutter); }
 .asked { min-height: 28px; font-size: 1.1875rem; font-weight: 600; color: var(--ink-soft); }
 .words { position: relative; flex: 1; margin-top: 8px; }
 .words p {
@@ -201,6 +219,14 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
   overflow-wrap: anywhere;
 }
 .welcome { color: var(--ink-soft); }
+.verdict { margin-top: 10px; font-size: 1.0625rem; font-weight: 600; line-height: 1.35; }
+.verdict:empty { display: none; }
+
+.several { --gutter: 28px; }
+.several .asked { min-height: 0; font-size: 1.0625rem; }
+.several .words { margin-top: 4px; padding-bottom: 14px; }
+.several .words p { font-size: 1.1875rem; }
+.several .words path { transform: translateY(-6px); }    /* smaller letters, so the cable ends higher */
 
 /* The place where the next word will appear. */
 .caret {
@@ -212,11 +238,14 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
   vertical-align: -0.18em;
   visibility: hidden;
 }
-.busy .caret { visibility: visible; }
+.busy .talk:not(.done) .caret { visibility: visible; }
 
 /* The mark where a plug was pulled. It has no width of its own, so the text runs
    straight through it as if nothing had happened. */
 .mark { position: relative; }
+.small-plug path { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.small-plug .orange { fill: var(--spare); }
+.small-plug .paper { fill: var(--plate); }
 .mark svg {
   position: absolute;
   left: -9px;
@@ -226,18 +255,23 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
   overflow: visible;
 }
 
-/* The cable that brings the words to the answer. */
+/* The cables that bring the words to the answers. */
 .trunk {
   position: absolute;
-  left: 0;
+  left: calc(-1 * var(--gutter));
   top: 0;
   width: 32px;
   height: 100%;
-  overflow: visible;
+  overflow: hidden;
   pointer-events: none;
 }
-.answer .trunk { left: calc(-1 * var(--gutter)); overflow: hidden; }
-.story .trunk { height: calc(100% - 16px); }    /* the last bit is a curve, see rail() */
+.story .trunk { left: 0; height: calc(100% - 16px); overflow: visible; }  /* the last bit is a curve, see rail() */
+
+/* With several answers, one cable comes up from the wall and splits into one for each. */
+.split { display: none; }
+.several .split { display: block; position: absolute; left: 0; top: 0; overflow: visible; height: 1px;
+                  width: calc((100% + 24px) * (var(--talks) - 1) / var(--talks) + 3.5px - 16px); }
+.several .talk:last-child .trunk { height: calc(100% - 16px); }     /* the split ends in a curve */
 
 /* ---- The story: what just happened, in words ---- */
 
@@ -249,6 +283,7 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
 .time { font-size: 1.75rem; font-weight: 700; line-height: 1.2; white-space: nowrap;
         font-variant-numeric: tabular-nums; }
 .pull-row p { font-size: 1.0625rem; }
+.pull-row .wide { grid-column: 2 / -1; }
 .pull-row small { display: block; color: var(--ink-soft); font-size: 0.9375rem; }
 
 .lost { display: none; }
@@ -274,7 +309,7 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
          font: inherit; cursor: pointer; }
 .plate svg { display: block; width: 100%; overflow: visible; }
 .plate .button { display: grid; place-items: center; min-height: 44px; margin-top: 20px; padding: 0; }
-.plate:hover .button { background: var(--button-hover); border-color: var(--button-hover); }
+.plate:not([aria-disabled="true"]):hover .button { background: var(--button-hover); border-color: var(--button-hover); }
 .plate[aria-disabled="true"] { cursor: default; }
 .plate[aria-disabled="true"] .button {
   border-color: var(--ink-on-paint);
@@ -319,10 +354,64 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
 /* ---- What happens when a plug is pulled ---- */
 
 .method h2 { margin-bottom: 4px; font-size: 1.1875rem; font-weight: 700; line-height: 1.3; }
-.choice { display: grid; grid-template-columns: 20px 1fr; gap: 0 10px; padding: 4px 0; cursor: pointer; }
+.choice { display: grid; grid-template-columns: 20px 1fr; gap: 0 10px; padding: 2px 0; cursor: pointer; }
 .choice input { width: 18px; height: 18px; margin: 3px 0 0; }
 .choice b { font-weight: 700; }
-.choice span span { display: block; color: var(--ink-on-paint); font-size: 0.9375rem; line-height: 1.35; }
+.choice small { color: var(--ink-on-paint); font-size: 0.9375rem; }
+/* Only the chosen method explains itself, so that the four names are easy to compare. */
+.choice span span { display: none; color: var(--ink-on-paint); font-size: 0.9375rem; line-height: 1.35; }
+.choice input:checked + span span { display: block; }
+.choice:has(input:disabled) { cursor: default; }
+.only-on-phones { display: none; }
+.only-one { display: none; margin-top: 6px; color: var(--ink-on-paint); font-size: 0.9375rem; line-height: 1.35; }
+.several .only-one { display: block; }
+.several .single b { font-weight: 400; }
+
+/* ---- Earlier answers, below everything else ---- */
+
+.earlier { display: grid; gap: 24px 56px; padding: 40px 28px 56px;
+           grid-template-columns: 304px minmax(0, 864px); justify-content: center; }
+.earlier h2 { font-size: 1.1875rem; font-weight: 700; line-height: 1.3; }
+.earlier h2 + p { margin-top: 6px; color: var(--ink-soft); }
+.earlier ul { list-style: none; }
+.earlier li + li { border-top: 1px solid var(--paint); }
+.earlier summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 24px;
+                   padding: 12px 0; cursor: pointer; }
+.earlier summary b { color: var(--button); text-decoration: underline; text-decoration-thickness: 1px;
+                     text-underline-offset: 4px; }
+.earlier summary:hover b { text-decoration-thickness: 2px; }
+.earlier summary span { grid-row: 2; grid-column: 1 / -1; overflow: hidden; color: var(--ink-soft);
+                        white-space: nowrap; text-overflow: ellipsis; }
+.earlier details[open] summary span { display: none; }       /* the full text is below it now */
+.earlier summary small { color: var(--ink-soft); font-size: 0.9375rem; }
+.earlier details p { max-width: 65ch; padding-bottom: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- Several answers at once, on a laptop ---- */
+
+@media (min-width: 901px) {
+  /* Several answers at once need the whole width, so asking moves to one row on top. */
+  .several main {
+    grid-template-rows: auto 1fr auto var(--sockets-height);
+    grid-template-areas:
+      ". ask    ask    ask     ."
+      ". answer answer answer  ."
+      ". story  story  story   ."
+      ". method .      sockets .";
+  }
+
+  .several .answer { padding-top: 24px; }
+  .several .story { padding: 16px 0 20px var(--gutter); }
+  .several .top { display: contents; }
+  .several .top a { order: 3; }
+  .several .ask { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+                  gap: 0 40px; padding: 24px 0 0; }
+  .several .what-is-this, .several .examples { display: none; }
+  .several form { margin: 0; }
+  .several form { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 14px; }
+  .several label[for="question"] { margin: 0; }
+  .several .box { grid-template-columns: minmax(0, 1fr) auto; }
+  .several #ask-notice { grid-column: 2; }
+}
 
 /* ---- Phones: one column, and four small sockets that stay at the bottom ---- */
 
@@ -338,16 +427,26 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
   .box { grid-template-columns: 1fr auto; }
   .examples { margin-top: 10px; }
   .started .what-is-this, .started .examples { display: none; }
-  .answer { padding-top: 20px; }
+  .answer { grid-auto-flow: row; gap: 18px; padding-top: 20px; }
   /* Fill the screen from the first word on. Otherwise the buttons would move down with
      every new line, just when somebody wants to press one. */
   .started .answer { min-height: calc(100dvh - 460px); }
   .started .story { min-height: 134px; }
   .words p { font-size: 1.25rem; }
+  .words path { transform: translateY(-5px); }
+  .several .words p { font-size: 1.0625rem; }
+  .several .words path { transform: translateY(-8px); }
+  /* The answers stand below each other, so one cable passes all of them. */
+  .several .split { display: none; }
+  .several .talk:last-child .trunk { height: 100%; }
+  .several .answer { position: relative; align-content: start; }
+  .several .answer::before { content: ""; position: absolute; left: 1px; top: 78px; bottom: 0;
+                             width: var(--cable); background: var(--ink); }
   .asked { font-size: 1.0625rem; min-height: 0; }
   /* No room to keep the story in place too, so it follows the last word instead. */
   .story { position: relative; bottom: auto; padding: 12px 0 14px var(--gutter); }
   .status { font-size: 1.0625rem; min-height: 28px; line-height: 1.35; }
+  .only-on-phones:not([hidden]) { display: inline-block; }
   .pull-row { grid-template-columns: 18px 1fr; margin-top: 8px; }
   .pull-row p { grid-column: 1 / -1; font-size: 1rem; line-height: 1.35; }
   .time { font-size: 1.5rem; }
@@ -356,7 +455,12 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
   .plate .button { margin-top: 8px; font-size: 0.8125rem; line-height: 1.1; }
   .who { margin-top: 5px; }
   .who b { font-size: 0.9375rem; }
-  .who span { display: block; font-size: 0.8125rem; line-height: 1.2; }
+  .who span { display: block; font-size: 0.8125rem; line-height: 1.2; white-space: normal; }
+  .choice { padding: 6px 0; }
+  .earlier { display: block; padding: 28px 16px 40px; }
+  .earlier ul { margin-top: 12px; }
+  .earlier summary { grid-template-columns: minmax(0, 1fr); }
+  .earlier summary small { grid-row: 3; }
   .method { position: static; margin: 0; padding: 16px 16px 28px; background: var(--paint); }
 }
 
@@ -378,7 +482,7 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
 
 <main>
   <section class="ask" aria-label="Ask a question">
-    <h1>Pull the Plug</h1>
+    <div class="top"><h1>Pull the Plug</h1> <a href="#earlier">Earlier answers</a></div>
     <p class="what-is-this" id="what-is-this">One language model, split over a few programs.
       Unplug one while it writes, and it still finishes the sentence.</p>
 
@@ -396,27 +500,29 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
       <button class="example" type="button">Why is the sky blue?</button>
       <button class="example" type="button">How does a ceiling fan cool a room?</button>
       <button class="example" type="button">Why do we need sleep?</button>
+      <button class="button ask-three" type="button">Ask all three at once</button>
     </div>
   </section>
 
-  <section class="answer" aria-label="Answer">
-    <h2 class="asked" id="asked"></h2>
-    <div class="words">
-      <svg class="trunk live" aria-hidden="true">
-        <path class="cable" d="M3.5 2000 V34 Q3.5 20 17.5 20 H19"/>
-        <path class="flow" d="M3.5 2000 V34 Q3.5 20 17.5 20 H19"/>
-      </svg>
-      <p id="words"></p>
-    </div>
-  </section>
+  <!-- drawAnswer() puts one or more copies of the talk-template in here. -->
+  <section class="answer" id="talks" aria-label="Answer"></section>
 
   <section class="story" id="story" aria-label="What is happening">
     <svg class="trunk live" aria-hidden="true">
       <line class="cable" x1="3.5" y1="100%" x2="3.5" y2="0"/>
       <line class="flow" x1="3.5" y1="100%" x2="3.5" y2="0"/>
     </svg>
-    <p class="status"><span id="status"></span>
-      <button class="button" type="button" id="again" hidden>Ask it again</button></p>
+    <svg class="split live" aria-hidden="true">
+      <line class="cable" x1="100%" y1="0" x2="3.5" y2="0"/>
+      <line class="flow" x1="3.5" y1="0" x2="100%" y2="0"/>
+      <svg x="100%" overflow="visible">
+        <path class="cable" d="M0 0 Q16 0 16 -16"/>
+        <path class="flow" d="M0 0 Q16 0 16 -16"/>
+      </svg>
+    </svg>
+    <p class="status"><span id="status" tabindex="-1"></span>
+      <button class="button" type="button" id="again" hidden>Ask it again</button>
+      <button class="button ask-three only-on-phones" type="button" id="now-three" hidden>Ask three at once</button></p>
     <div id="pulls"></div>
     <p class="notice" id="pull-notice" role="status"></p>
   </section>
@@ -428,17 +534,59 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
 
   <section class="method" id="method" role="radiogroup" aria-labelledby="method-title">
     <h2 id="method-title">When a plug is pulled</h2>
+    <label class="choice"><input type="radio" name="method" value="follow">
+      <span><b>Follow</b> <small>recommended</small><span id="follow-explained"></span></span></label>
+    <label class="choice"><input type="radio" name="method" value="auto">
+      <span><b>Auto</b><span>Like Follow, but only when a pause would get longer than half a second.</span></span></label>
     <label class="choice"><input type="radio" name="method" value="replay">
-      <span><b>Replay</b><span>The replacement re-reads what the dead worker had read.</span></span></label>
-    <label class="choice"><input type="radio" name="method" value="spare">
+      <span><b>Replay</b><span>The replacement re-reads all that the dead worker had read.</span></span></label>
+    <label class="choice single"><input type="radio" name="method" value="spare">
       <span><b>Warm spare</b><span id="spare-explained"></span></span></label>
-    <label class="choice"><input type="radio" name="method" value="restart">
-      <span><b>Restart</b><span>Every worker re-reads everything. The slow way, for comparison.</span></span></label>
+    <label class="choice single"><input type="radio" name="method" value="restart">
+      <span><b>Restart</b><span>Every worker re-reads everything, which is the slow way.</span></span></label>
+    <p class="only-one">Warm spare and Restart only work with one question at a time.</p>
   </section>
 </main>
 
+<section class="earlier" id="earlier" aria-labelledby="earlier-title">
+  <div>
+    <h2 id="earlier-title">Earlier answers</h2>
+    <p id="earlier-about"></p>
+  </div>
+  <ul id="earlier-list"></ul>
+</section>
+
 <!-- Deaths and recoveries are read out here, for people who cannot see the plugs. -->
 <p class="only-for-screen-readers" id="announcer" aria-live="assertive"></p>
+
+<!-- One question and its answer. drawAnswer() makes a copy of this for every question. -->
+<template id="talk-template">
+  <article class="talk">
+    <h2 class="asked"></h2>
+    <div class="words">
+      <svg class="trunk live" aria-hidden="true">
+        <path class="cable" d="M3.5 2000 V34 Q3.5 20 17.5 20 H19"/>
+        <path class="flow" d="M3.5 2000 V34 Q3.5 20 17.5 20 H19"/>
+      </svg>
+      <p></p>
+      <div class="verdict"></div>
+    </div>
+  </article>
+</template>
+
+<!-- The diary marks the place where the whole program was stopped. -->
+<template id="crash-template">
+  <svg class="small-plug" viewBox="0 0 18 46" aria-hidden="true">
+    <path d="M9 15 V45"/>
+    <path class="paper" d="M2.5 1 H15.5 V15 H2.5 Z"/>
+    <path d="M5.5 1 V15 M8.5 5.5 H13 M8.5 9.5 H13"/>
+  </svg>
+</template>
+
+<!-- One earlier answer. It opens and closes by itself, that is what <details> does. -->
+<template id="earlier-template">
+  <li><details><summary><b></b><span></span><small></small></summary><p></p></details></li>
+</template>
 
 <!-- One wall socket. drawSockets() makes a copy of this for every worker. -->
 <template id="socket-template">
@@ -463,10 +611,9 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
 
 <!-- The small plug that marks a place in the answer. -->
 <template id="mark-template">
-  <svg viewBox="0 0 18 46" aria-hidden="true">
-    <path d="M9 14 V45" fill="none" stroke="#142a21" stroke-width="1.5"/>
-    <path d="M5.5 1 V5 M12.5 1 V5" fill="none" stroke="#142a21" stroke-width="2"/>
-    <path d="M2 5 H16 V8 Q16 14 9 14 Q2 14 2 8 Z" fill="#ff7a1a" stroke="#142a21" stroke-width="1.5"/>
+  <svg class="small-plug" viewBox="0 0 18 46" aria-hidden="true">
+    <path d="M9 14 V45 M5.5 1 V5 M12.5 1 V5"/>
+    <path class="orange" d="M2 5 H16 V8 Q16 14 9 14 Q2 14 2 8 Z"/>
   </svg>
 </template>
 
@@ -498,6 +645,7 @@ function connect() {
       changes[event.type]?.(event);
       if (!catchingUp) react(event);
     }
+    if (catchingUp || news.events.some((event) => event.type === "free")) loadEarlier();
     catchingUp = false;
     document.body.classList.remove("page-is-lost");
     byId("lost").textContent = "";
@@ -521,7 +669,7 @@ const makeSocket = (state, stage = null, address = null, layers = null) =>
   ({ state, stage, address, layers, tookOver: false });
 
 // Every event changes the picture a little. Most events come from the coordinator and are
-// listed in docs/DESIGN.md. web/server.py adds loading, switching, free, pulled, compared
+// listed in docs/ARCHITECTURE.md. web/server.py adds loading, asked, switching, free, pulled, compared
 // and spare.
 const changes = {
   loading(event) {
@@ -529,20 +677,24 @@ const changes = {
       phase: "loading",         // loading, ready, reading, writing, stopped, finished, failed, broken
       since: event.time,        // when the present wait began
       free: false,              // may a question be asked?
-      switching: false,         // is the method being changed?
+      switching: false,         // are the workers being connected in another way?
+      several: false,           // are they connected for several answers at once?
       canPull: event.can_pull, longest: event.longest,
-      method: "replay", protect: 1,
+      method: "follow", protect: 1,
       sockets: [
         ...Array.from({ length: event.workers }, (_, stage) => makeSocket("starting", stage)),
         ...Array.from({ length: event.spares }, () => makeSocket("starting")),
       ],
-      question: "", answer: "", tokens: 0, lastWord: 0,
-      marks: [],                // where in the answer a plug was pulled
-      pauses: [],               // one for every recovery in this answer
-      compared: null, problem: "",
+      talks: [],                // the questions and their answers, see makeTalk()
+      lastWord: 0,              // when the newest word of any answer came
+      resumed: false,           // was the program itself stopped in the middle of these answers?
+      losses: [],               // the stages that were lost, one for every death
+      pauses: [],               // one for every recovery
+      problem: "",
     };
   },
   ready(event) {
+    picture.switching = false;
     picture.method = event.method;
     picture.protect = event.protect;
     picture.sockets = [
@@ -550,39 +702,46 @@ const changes = {
       ...event.spares.map((address) => makeSocket("off", null, address)),
     ];
   },
-  switching(event) {            // the workers get a new coordinator, which takes a second or two
-    Object.assign(picture, { free: false, method: event.method, switching: true });
+  switching(event) {            // this takes a second or two
+    Object.assign(picture, { free: false, switching: true, method: event.method,
+                             several: event.several });
   },
   free() {
     picture.free = true;
-    picture.switching = false;
     if (picture.phase === "loading") picture.phase = "ready";
   },
-  question(event) {
+  question() {                  // the workers begin to read
+    picture.phase = "reading";
+  },
+  asked(event) {                // "saved" holds the words that were written before a crash
     Object.assign(picture, {
-      phase: "reading", free: false, question: event.text, answer: "", tokens: 0,
-      lastWord: event.time, marks: [], pauses: [], compared: null, problem: "",
+      phase: picture.phase === "loading" ? "loading" : "reading", free: false,
+      talks: event.questions.map((question, i) => makeTalk(question, event.saved?.[i])),
+      resumed: event.saved !== undefined,
+      lastWord: event.time, losses: [], pauses: [], problem: "",
     });
     tidyWall();
   },
   token(event) {
-    picture.answer += event.text ?? "";
-    picture.tokens = event.n;
+    const talk = talkOf(event);
+    talk.answer += event.text ?? "";
+    talk.tokens = event.n;
     picture.lastWord = event.time;
     // A word that was already on its way can still arrive after a death.
     if (!someoneIsMissing()) picture.phase = "writing";
   },
   pulled(event) {               // someone pressed a button; the death is noticed a moment later
-    addMark(event.stage);
+    addMarks(event.stage);
   },
   dead(event) {
     const socket = socketAt(event.address);
     if (!socket) return;
     socket.state = "dead";
+    socket.address = null;      // the next program may get the same one
     if (!isBusy() || !someoneIsMissing()) return;       // nobody was waiting for this one
     picture.phase = "stopped";
     picture.since = picture.lastWord;
-    addMark(socket.stage);
+    addMarks(socket.stage);
   },
   recovered(event) {
     const before = picture.sockets.filter((each) => each.stage === event.stage);
@@ -592,14 +751,17 @@ const changes = {
     Object.assign(spare ?? before[0], { state: "on", stage: event.stage, address: event.address,
                                         layers: before[0].layers, tookOver: true });
     picture.pauses.push({ ...event.seconds, stage: event.stage, replayed: event.replayed,
-                          bySpare: spare !== undefined });
-    if (isBusy() && !someoneIsMissing()) picture.phase = picture.answer ? "writing" : "reading";
+                          bySpare: spare !== undefined, waiting: unfinished() });
+    if (isBusy() && !someoneIsMissing()) {
+      picture.phase = picture.talks.some((talk) => talk.answer) ? "writing" : "reading";
+    }
   },
-  done() {
-    picture.phase = "finished";
+  done(event) {
+    talkOf(event).done = true;
+    if (unfinished() === 0) picture.phase = "finished";
   },
   compared(event) {
-    picture.compared = event;
+    talkOf(event).compared = event;
   },
   spare(event) {                // a new spare goes into the empty socket
     const place = picture.sockets.findIndex((each) => each.state === "dead");
@@ -607,9 +769,20 @@ const changes = {
   },
   error(event) {
     const never = ["loading", "broken"].includes(picture.phase);    // it did not even start
-    Object.assign(picture, { phase: never ? "broken" : "failed", problem: event.text });
+    Object.assign(picture, { phase: never ? "broken" : "failed", switching: false,
+                             problem: event.text });
   },
 };
+
+const makeTalk = (question, saved) => ({
+  question, answer: saved ?? "", tokens: 0, done: false,
+  // The places in the answer where a plug was pulled. No stage: the whole program was stopped.
+  marks: saved === undefined ? [] : [{ stage: null, at: saved.length }],
+  compared: null,       // is it the same as an earlier answer? null: we could not check
+});
+// A Coordinator writes one answer and does not number it.
+const talkOf = (event) => picture.talks[event.talk ?? 0];
+const unfinished = () => picture.talks.filter((talk) => !talk.done).length;
 
 // An address is a list, like ["127.0.0.1", 9102], so compare it as text.
 const socketAt = (address) =>
@@ -618,12 +791,17 @@ const someoneIsMissing = () => picture.sockets.some((dead) => dead.state === "de
   dead.stage !== null && !picture.sockets.some((each) => each.state === "on" && each.stage === dead.stage));
 const isBusy = () => ["reading", "writing", "stopped"].includes(picture.phase);
 
-// "pulled" and "dead" are two reports of one death, so only the first one leaves a mark.
-// It is a new death only if this worker was replaced since its last mark.
-function addMark(stage) {
-  const marks = picture.marks.filter((each) => each.stage === stage).length;
-  const pauses = picture.pauses.filter((each) => each.stage === stage).length;
-  if (marks === pauses) picture.marks.push({ stage, at: picture.answer.length });
+// Mark the place in every answer that was still being written. "pulled" and "dead" are two
+// reports of one death, and only the first one counts. It is a new death only if this
+// worker was replaced since the last one.
+function addMarks(stage) {
+  const lost = picture.losses.filter((each) => each === stage).length;
+  const replaced = picture.pauses.filter((each) => each.stage === stage).length;
+  if (lost > replaced) return;
+  picture.losses.push(stage);
+  for (const talk of picture.talks) {
+    if (!talk.done) talk.marks.push({ stage, at: talk.answer.length });
+  }
 }
 
 // After a recovery the old spare may do worker 2's job at the far end of the wall. That
@@ -640,24 +818,27 @@ function tidyWall() {
 
 // Things to do once, at the moment something happens. The rest is done by draw().
 function react(event) {
-  if (event.type === "question") {
+  if (event.type === "asked") {
     following = true;
+    scrollTo(0, 0);
     byId("ask-notice").textContent = "";
     byId("pull-notice").textContent = "";
     // The question now stands above the answer, so the box is free for the next one.
-    if (byId("question").value.trim() === event.text) byId("question").value = "";
+    if (byId("question").value.trim() === event.questions[0]) byId("question").value = "";
   }
   if (event.type === "pulled") following = true;    // do not miss what comes next
   if (event.type === "dead" && picture.phase === "stopped") {
-    announce(`${workerName(event.stage)} is unplugged. The answer has stopped.`);
+    announce(`${workerName(event.stage)} is unplugged. ${stoppedText()}`);
   }
   if (event.type === "recovered") {
     const pause = picture.pauses.at(-1);
     announce(`${replacement(pause)} took over after ${pause.total.toFixed(1)} seconds. ` +
-             "The answer goes on.");
+             sentence(`${theAnswers(unfinished())} ${unfinished() === 1 ? "goes" : "go"} on`));
   }
-  if (event.type === "done") announce("The answer is finished.");
-  if (event.type === "error") announce("The answer could not be finished.");
+  if (event.type === "done" && picture.phase === "finished") {
+    announce(picture.talks.length === 1 ? "The answer is finished." : "All answers are finished.");
+  }
+  if (event.type === "error") announce("Something went wrong.");
 }
 
 function announce(text) {
@@ -686,14 +867,24 @@ function ask(question) {
   post("/ask", { question }, byId("ask-notice"));
 }
 
+const askMany = (questions, notice) => post("/ask-many", { questions }, notice);
+const examples = [...document.querySelectorAll(".example")];
+
 byId("form").onsubmit = (event) => {
   event.preventDefault();       // stay on this page
   ask(byId("question").value);
 };
-byId("again").onclick = () => ask(picture.question);
-for (const button of document.querySelectorAll(".example")) {
+for (const button of examples) {
   button.onclick = () => ask(button.textContent);
 }
+for (const button of document.querySelectorAll(".ask-three")) {
+  button.onclick = () => askMany(examples.map((each) => each.textContent), byId("ask-notice"));
+}
+byId("again").onclick = () => {
+  const questions = picture.talks.map((talk) => talk.question);
+  if (questions.length === 1) ask(questions[0]);
+  else askMany(questions, byId("pull-notice"));
+};
 byId("method").onchange = (event) => {
   post("/method", { method: event.target.value }, byId("pull-notice"));
 };
@@ -705,6 +896,15 @@ function pull(stage) {
 
 const workerName = (stage) => `Worker ${stage + 1}`;     // people count from one
 const replacement = (pause) => (pause.bySpare ? "The spare" : "A new worker");
+// "the answer", "all three answers", or "one answer" when the others are already finished.
+function theAnswers(count) {
+  const total = picture.talks.length;
+  if (total === 1) return "the answer";
+  if (count === total) return total === 2 ? "both answers" : `all ${NUMBERS[total]} answers`;
+  return count === 1 ? "one answer" : `${NUMBERS[count]} answers`;
+}
+const stoppedText = () =>
+  sentence(`${theAnswers(unfinished())} ${unfinished() === 1 ? "has" : "have"} stopped`);
 const sentence = (text) => text[0].toUpperCase() + text.slice(1).replace(/\.?$/, ".");
 const seconds = (number) => `${number.toFixed(2)} s`;
 
@@ -724,7 +924,9 @@ function waited() {
 function draw() {
   document.body.classList.toggle("busy", isBusy());
   document.body.classList.toggle("writing", picture.phase === "writing");
-  document.body.classList.toggle("started", picture.question !== "");
+  document.body.classList.toggle("started", picture.talks.length > 0);
+  document.body.classList.toggle("several", picture.talks.length > 1);
+  document.body.style.setProperty("--talks", picture.talks.length);
   drawAsk();
   drawAnswer();
   drawStatus();
@@ -733,39 +935,66 @@ function draw() {
   drawMethod();
   tick();
   follow();
+  keepFocus();
+}
+
+// The button that was just pressed may be gone now. Somebody who uses the keyboard should
+// go on from the status line, right before the plugs, and not from the top of the page.
+function keepFocus() {
+  const focused = document.activeElement;
+  if (focused !== document.body && focused.offsetParent === null) {
+    byId("status").focus({ preventScroll: true });
+  }
 }
 
 function drawAsk() {
-  for (const button of document.querySelectorAll("#ask, .example, #again")) {
+  for (const button of document.querySelectorAll("#ask, .example, .ask-three, #again")) {
     button.setAttribute("aria-disabled", String(!picture.free));
   }
 }
 
 function drawAnswer() {
-  const words = byId("words");
-  byId("asked").textContent = picture.question;
-  words.classList.toggle("welcome", picture.question === "");
-  if (picture.question === "") {
+  const talks = picture.talks.length ? picture.talks : [null];      // null: nothing asked yet
+  const list = byId("talks");
+  makeCopies(list, "talk-template", talks.length);
+  talks.forEach((talk, i) => drawTalk(list.children[i], talk));
+}
+
+// Make sure a list has this many copies of a template in it.
+function makeCopies(list, template, count) {
+  while (list.children.length < count) list.append(copyOf(template));
+  while (list.children.length > count) list.lastElementChild.remove();
+}
+
+function drawTalk(item, talk) {
+  const words = item.querySelector(".words p");
+  words.classList.toggle("welcome", talk === null);
+  item.classList.toggle("done", talk !== null && talk.done);
+  item.querySelector(".asked").textContent = talk ? talk.question : "";
+  item.querySelector(".verdict").textContent = talk ? verdict(talk) : "";
+  if (talk === null) {
     words.textContent = welcome();
     return;
   }
   // Cut the answer at every mark, and put a small plug between the pieces.
   words.replaceChildren();
   let start = 0;
-  for (const mark of picture.marks) {
-    words.append(picture.answer.slice(start, mark.at), makeMark(mark));
+  for (const mark of talk.marks) {
+    words.append(talk.answer.slice(start, mark.at), makeMark(mark));
     start = mark.at;
   }
-  words.append(picture.answer.slice(start), makeCaret());
+  words.append(talk.answer.slice(start), makeCaret());
 }
 
 // Scroll just far enough to see the newest word, and the story under it.
 function follow() {
-  if (!following || picture.question === "") return;
-  const caret = byId("words").lastElementChild;
+  if (!following || picture.talks.length === 0) return;
+  const bottom = (element) => element.getBoundingClientRect().bottom;
+  const ends = [...document.querySelectorAll(".caret, .verdict:not(:empty)")];
+  const lowest = ends.reduce((a, b) => (bottom(b) > bottom(a) ? b : a));
   const below = byId("story").offsetHeight + byId("sockets").offsetHeight;
-  caret.style.scrollMarginBottom = `${below + 12}px`;
-  caret.scrollIntoView({ block: "nearest" });
+  lowest.style.scrollMarginBottom = `${below + 16}px`;
+  lowest.scrollIntoView({ block: "nearest" });
 }
 
 function welcome() {
@@ -785,8 +1014,9 @@ function makeMark(mark) {
   const span = document.createElement("span");
   span.className = "mark";
   span.setAttribute("role", "img");
-  span.setAttribute("aria-label", `(${workerName(mark.stage)} was unplugged here)`);
-  span.append(copyOf("mark-template"));
+  const who = mark.stage === null ? "The whole program was stopped" : `${workerName(mark.stage)} was unplugged`;
+  span.setAttribute("aria-label", `(${who} here)`);
+  span.append(copyOf(mark.stage === null ? "crash-template" : "mark-template"));
   return span;
 }
 
@@ -797,58 +1027,120 @@ function makeCaret() {
 }
 
 function drawStatus() {
+  const finished = picture.phase === "finished";
+  const total = picture.talks.length;
   byId("status").textContent = statusText();
-  byId("again").hidden = picture.phase !== "finished";
+  byId("again").hidden = !finished;
+  byId("again").textContent = total > 1 ? `Ask all ${NUMBERS[total]} again` : "Ask it again";
+  byId("now-three").hidden = !finished || total > 1;
 }
 
 function statusText() {
-  const down = picture.sockets.find((socket) => socket.state === "dead" && socket.stage !== null);
-  if (picture.switching) return "Switching to the other method.";
+  const total = picture.talks.length;
+  if (picture.switching) return switchingText();
   switch (picture.phase) {
     case "loading": return "Loading the model.";
     case "broken":  return "The terminal shows more. Stop the program there, then start it again.";
-    case "reading": return "Reading the question.";
-    case "writing":
-      if (picture.pauses.length) return "Writing again.";
-      return picture.canPull ? "Writing. Pull a plug now." : "Writing. Unplug another computer now.";
-    case "stopped": return "The answer has stopped.";
-    case "failed":  return `This answer went wrong. ${sentence(picture.problem)} You can ask it again.`;
-    case "finished": return finishedText();
+    case "reading":
+      if (picture.resumed) return "Reading what was written before.";
+      return total > 1 ? `Reading ${NUMBERS[total]} questions at once.` : "Reading the question.";
+    case "writing": return writingText();
+    case "stopped": return stoppedText();
+    case "failed":  return `Something went wrong. ${sentence(picture.problem)} You can ask again.`;
+    case "finished": return total > 1 ? allFinishedText() : finishedText(picture.talks[0]);
   }
+  const down = picture.sockets.find((socket) => socket.state === "dead" && socket.stage !== null);
   if (down) return `${workerName(down.stage)} is gone. The next question brings in a replacement.`;
   return picture.canPull ? "Ready." : "Ready. The workers run on other computers, so pull the plug there.";
 }
 
-function finishedText() {
-  const cut = picture.tokens >= picture.longest;
-  return (cut ? `Cut off at ${picture.longest} tokens, the limit here. ` : "Finished. ") + comparedText();
+function switchingText() {
+  if (!isBusy()) return "Switching to the other method.";
+  return picture.several ? "Connecting the workers for several answers at once."
+                         : "Connecting the workers for one answer.";
 }
 
-function comparedText() {
-  const compared = picture.compared;
+function writingText() {
+  const several = picture.talks.length > 1;
+  if (picture.resumed && !picture.pauses.length) return "Writing the rest.";
+  if (picture.pauses.length) {
+    return several && unfinished() === picture.talks.length ? "Writing again, all of them." : "Writing again.";
+  }
+  const what = several ? `Writing ${theAnswers(unfinished())} at once.` : "Writing.";
+  return `${what} ${picture.canPull ? `Pull ${several ? "one" : "a"} plug now.` : "Unplug another computer now."}`;
+}
+
+// ---- One answer is finished
+
+function finishedText(talk) {
+  return (cutText(talk) || "Finished. ") + comparedText(talk.compared);
+}
+
+const cutText = (talk) =>
+  (talk.tokens >= picture.longest ? `Cut off at ${picture.longest} tokens, the limit here. ` : "");
+
+function comparedText(compared) {
   if (compared && !compared.same) return "The words differ from last time, and that is a bug.";
   if (compared && compared.earlier_recoveries === 0 && picture.pauses.length) {
     return "Word for word the same as when nobody pulled a plug.";
   }
   if (compared) return "Word for word the same as last time.";
-  if (picture.pauses.length) return "To check the words, ask it again and pull nothing.";
+  if (picture.pauses.length || picture.resumed) return "To check the words, ask it again and pull nothing.";
   return "Now ask it again and pull a plug this time.";
+}
+
+// ---- Several answers are finished
+
+function allFinishedText() {
+  const pulls = picture.pauses.length;
+  const total = NUMBERS[picture.talks.length];
+  const checked = picture.talks.every((talk) => talk.compared);
+  if (pulls === 0 && picture.resumed) {
+    return `All ${total} answers finished. To check the words, ask them again and pull nothing.`;
+  }
+  if (pulls === 0) return `All ${total} finished. Now ask them again and pull one plug.`;
+  const plugs = pulls === 1 ? "One plug was pulled" : `${sentence(NUMBERS[pulls]).slice(0, -1)} plugs were pulled`;
+  return `${plugs}, and all ${total} answers finished.` +
+    (checked ? "" : " To check the words, ask them again and pull nothing.");
+}
+
+// Under each of several answers: is it the same as before? Only said if it was checked.
+function verdict(talk) {
+  if (picture.talks.length === 1 || !talk.done) return "";
+  const compared = talk.compared;
+  if (!compared) return cutText(talk);
+  if (!compared.same) return cutText(talk) + "The words differ from last time, and that is a bug.";
+  let before = "last time";
+  if (compared.earlier_recoveries === 0) before = "when nobody pulled a plug";
+  if (compared.earlier_alone) before = "when asked alone";
+  return `${cutText(talk)}Word for word as ${before}.`;
 }
 
 // One line for every plug that was pulled during this answer. The last one is still
 // running if its replacement has not caught up yet.
 function drawPulls() {
   const lines = picture.pauses.map(pauseLine);
+  if (picture.resumed) lines.unshift(crashLine());
   if (picture.phase === "stopped") {
-    const mark = picture.marks.at(-1);
-    lines.push(pullLine("", `${workerName(mark.stage)} is unplugged. Its replacement is catching up.`, ""));
+    lines.push(pullLine("", `${workerName(picture.losses.at(-1))} is unplugged. Its replacement is catching up.`, ""));
   }
   byId("pulls").replaceChildren(...lines);
 }
 
+function crashLine() {
+  const answers = theAnswers(picture.talks.length);
+  const line = pullLine("", `The whole program was stopped here, found the words in its diary, and ` +
+    (unfinished() ? `goes on with ${answers}.` : `finished ${answers}.`), "");
+  line.querySelector(".time").remove();
+  line.querySelector("p").className = "wide";
+  line.firstElementChild.replaceWith(copyOf("crash-template"));
+  return line;
+}
+
 function pauseLine(pause) {
+  const answers = picture.talks.length === 1 ? "the sentence" : theAnswers(pause.waiting);
   const what = `${replacement(pause)} took over from ${workerName(pause.stage).toLowerCase()}, ` +
-               "and the sentence went on.";
+               `and ${answers} went on.`;
   const how = `${seconds(pause.notice)} to notice, ${seconds(pause.find)} to get a replacement ready, ` +
               `${seconds(pause.replay)} to re-read ${pause.replayed} tokens.`;
   return pullLine(seconds(pause.total), what, how);
@@ -882,22 +1174,23 @@ function tick() {
 }
 
 function drawMethod() {
+  const forSeveral = ["follow", "auto", "replay"];
   for (const input of document.querySelectorAll("[name=method]")) {
     input.checked = input.value === picture.method;
-    input.disabled = !picture.free;
+    input.disabled = !picture.free || (picture.several && !forSeveral.includes(input.value));
   }
+  const worker = `worker ${picture.protect + 1}`;
+  byId("follow-explained").textContent =
+    `The spare reads along with ${worker} in small batches, so it is nearly up to date.`;
   byId("spare-explained").textContent =
-    `The spare copies worker ${picture.protect + 1} all the time, so it has little to catch up on.`;
+    `${sentence(worker).slice(0, -1)} sends the spare a copy of its memory after every word.`;
 }
 
 // --------------------------------------------------------------- The sockets
 
 function drawSockets() {
   const list = byId("socket-list");
-  while (list.children.length < picture.sockets.length) {
-    list.append(copyOf("socket-template"));
-  }
-  while (list.children.length > picture.sockets.length) list.lastElementChild.remove();
+  makeCopies(list, "socket-template", picture.sockets.length);
   picture.sockets.forEach((socket, i) => drawSocket(list.children[i], socket));
   movePlugs();
 }
@@ -926,7 +1219,8 @@ function socketText(socket) {
   if (socket.stage === null) {
     const next = picture.sockets.find((each) => each.state === "off");
     if (picture.phase === "stopped" && socket === next) return "taking over";
-    return picture.method === "spare" ? `copying worker ${picture.protect + 1}` : "waiting";
+    if (["follow", "auto"].includes(picture.method)) return `follows worker ${picture.protect + 1}`;
+    return picture.method === "spare" ? `copies worker ${picture.protect + 1}` : "waiting";
   }
   return `layers ${socket.layers[0] + 1}–${socket.layers[1] + 1}`;
 }
@@ -1028,6 +1322,44 @@ function plug(fall) {
     `<rect class="body" x="-6" y="24" width="12" height="10" rx="2"/>
      <path class="body" d="M-20 -25 H20 Q27 -25 26 -17 L20 17 Q18 25 10 25 H-10 Q-18 25 -20 17 L-26 -17 Q-27 -25 -20 -25 Z"/>
      <path class="grip" d="M-11 -8 H11 M-10 1 H10 M-9 10 H9"/>`;
+}
+
+// ---------------------------------------------------------- Earlier answers
+
+async function loadEarlier() {
+  try {
+    const reply = await fetch("/history");
+    drawEarlier((await reply.json()).filter((entry) => entry.finished));
+  } catch {
+    // The server is gone. The line to it notices that too, and says so.
+  }
+}
+
+function drawEarlier(entries) {
+  const list = byId("earlier-list");
+  const open = new Set([...list.querySelectorAll("[open]")].map((details) => details.dataset.number));
+  makeCopies(list, "earlier-template", entries.length);
+  entries.forEach((entry, i) => {
+    const details = list.children[i].firstElementChild;
+    details.dataset.number = entry.number;
+    details.open = open.has(String(entry.number));
+    details.querySelector("b").textContent = entry.question;
+    details.querySelector("span").textContent = entry.words;
+    details.querySelector("small").textContent = survived(entry);
+    details.querySelector("p").textContent = entry.words;
+  });
+  byId("earlier-about").textContent = entries.length
+    ? "They are saved in a database on this computer, so they are still here after a restart."
+    : "There are none yet. Every answer is saved here, and is still here after a restart.";
+}
+
+function survived(entry) {
+  const when = new Date(entry.started * 1000).toLocaleString([], { day: "numeric", month: "short",
+    hour: "2-digit", minute: "2-digit" });
+  const pauses = entry.pauses.map((pause) => pause.seconds.total);
+  if (pauses.length === 0) return `No plug pulled, ${when}`;
+  const pulls = pauses.length === 1 ? "one pull, paused" : `${NUMBERS[pauses.length] ?? pauses.length} pulls, longest pause`;
+  return `Survived ${pulls} ${seconds(Math.max(...pauses))}, ${when}`;
 }
 
 // ------------------------------------------------------------------ Starting

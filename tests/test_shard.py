@@ -55,6 +55,18 @@ def test_memory_can_move_to_another_shard(model_path):
     assert torch.equal(first.run(grid[:, 7:]), second.run(grid[:, 7:]))
 
 
+def test_two_conversations_do_not_mix(model_path):
+    one, two = torch.randn(1, 5, WIDTH), torch.randn(1, 3, WIDTH)
+    alone, shared = Shard(model_path, 0, 5), Shard(model_path, 0, 5)
+    shared.run(one[:, :4], talk=1)
+    assert torch.equal(shared.run(two, talk=2), alone.run(two))
+    alone.reset()
+    alone.run(one[:, :4])
+    assert torch.equal(shared.run(one[:, 4:], talk=1), alone.run(one[:, 4:]))
+    shared.reset(1)
+    assert (shared.seen_by(1), shared.seen_by(2)) == (0, 3)
+
+
 def test_reset_forgets_everything(model_path):
     grid = torch.randn(1, 4, WIDTH)
     shard = Shard(model_path, 0, LAYERS - 1)
@@ -72,7 +84,7 @@ def test_a_failure_halfway_leaves_no_half_memory(model_path):
         shard.run(torch.randn(1, 1, WIDTH))
     except TypeError:
         pass
-    assert shard.seen == 0 and len(shard.memory.layers) == 0
+    assert shard.seen == 0 and shard.memories == {}
 
 
 def test_config_asks_for_the_same_attention_as_the_library(model_path):

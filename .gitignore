@@ -4,3 +4,8 @@ _to_delete/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# The saved conversations
+*.db
+*.db-wal
+*.db-shm

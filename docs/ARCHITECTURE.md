@@ -1,4 +1,4 @@
-# Design
+# Architecture
 
 This is the agreement every file in the project follows. If code and this page disagree, one of them is a bug.
 
@@ -12,10 +12,11 @@ Accepted when:
 2. 100 out of 100 automatic kills at random moments give identical tokens. This includes kills during the question, a second kill straight after the first, and a kill during a recovery.
 3. The same holds with several conversations running at once: one death, and every conversation still gets its own right words.
 4. A frozen or disconnected worker (silent, but its connection still open) is noticed and replaced.
-5. A busy worker is not mistaken for a dead one.
-6. Every number in the README comes from a file in `bench/results/`.
+5. The coordinator itself can be killed at any moment. A new one finishes every unfinished answer with the same words.
+6. A busy worker is not mistaken for a dead one.
+7. Every number in the README comes from a file in `bench/results/`.
 
-Left out on purpose: the coordinator dying, strangers on the internet (there is no password, so use your own network only), graphics cards, training.
+Left out on purpose: strangers on the internet (there is no password, so use your own network only), graphics cards, training.
 
 ## Words we use
 
@@ -41,10 +42,12 @@ Left out on purpose: the coordinator dying, strangers on the internet (there is 
 | `plug/log.py` | remember tokens and grids | |
 | `plug/recover.py` | find a replacement and rebuild its memory | wire, log, spare |
 | `plug/spare.py` | keep a spare worker nearly up to date | wire, log |
+| `plug/diary.py` | save every conversation in a database | |
 | `plug/coordinator.py` | run the conversation and pick each token | all of the above |
 | `plug/line.py` | several conversations at once, like an assembly line | all of the above |
 | `plug/local.py` | start, kill, freeze and wake workers on one laptop | worker |
 | `plug/demo.py` | the command-line demo | coordinator, local |
+| `plug/team.py` | the workers at their stages, the spares, and `emit`; the base of the next two | heartbeat, recover, spare |
 | `plug/choose.py` | predict the pause and pick a recovery method | |
 | `bench/badwifi.py` | sits in the middle and makes the network bad | |
 | `bench/run.py`, `bench/charts.py` | experiments, results, charts | coordinator, local, badwifi, choose |
@@ -178,6 +181,32 @@ class Coordinator:
 - `traffic()` returns the bytes sent and received so far as `{"stages": n, "spare": n}`: the ordinary work, and what keeping a spare ready costs on top (this includes the memory a worker sends us for the spare).
 - `ask` uses the model's chat template and only yields whole characters (some characters are split over several tokens).
 
+### The diary (`plug/diary.py`)
+
+The log lives in the coordinator's memory and dies with it. The diary is an SQLite database file that survives. SQLite is part of Python and needs no server.
+
+It only stores tokens, not grids. From the tokens everything else can be rebuilt: a new coordinator lets all stages read the question and the words written so far in one go, and continues with the next word.
+
+```python
+class Diary:                                  # a context manager; safe to use from several threads
+    def __init__(self, path)
+    def begin(self, question: str | None, ids: list[int], max_new: int, stop: bool) -> int   # its number
+    def write(self, number, token)            # after every token, BEFORE it is shown to anybody
+    def finish(self, number)
+    def pause(self, number, event)            # a `recovered` event
+    def unfinished(self) -> list[dict]        # number, question, ids, tokens, max_new, stop
+    def history(self, limit=50) -> list[dict] # newest first, with the words, tokens and pauses
+```
+
+- `Coordinator(..., diary=None)` and `Line(..., diary=None)` write to it if there is one.
+- `Coordinator.resume(entry)` continues an unfinished conversation. It yields only what is new. `Line` has `resume_many(entries)`.
+- A token is saved before it is shown. So nobody can have seen a word that is missing after a crash.
+- The file uses SQLite's write-ahead log, so a crash in the middle of a write can't damage it.
+
+### Method `auto`
+
+`auto` is `follow` that waits until it is worth it. The spare has the layers loaded from the start, but it begins to read only when the pause that a replay would cause right now is longer than `longest_pause` (0.5 s unless told otherwise). The prediction uses this machine's own speed: the seconds per token that the protected stage needed to read this question in one go. Short conversations then cost no extra traffic at all, and long ones still get a short pause.
+
 ### Events
 
 `on_event` is called with a dictionary. Every event has `type` and `time` (seconds, `time.time()`).
@@ -197,7 +226,7 @@ class Coordinator:
 
 ### Extra events from `web/server.py`
 
-`loading`, `free`, `switching`, `pulled`, `compared` and `spare`. They are for the page only. `beat` is not passed on, because there are too many.
+`loading`, `free`, `asked` (`questions`), `switching`, `pulled`, `compared` (`talk`, `same`) and `spare`. They are for the page only. `POST /ask` takes one question and `POST /ask-many` two to four. `beat` is not passed on, because there are too many.
 
 ## Several conversations at once (`plug/line.py`)
 

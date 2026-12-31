@@ -16,57 +16,70 @@ from plug.loader import load_config, load_layers
 
 
 class Shard:
+    """Normally there is one conversation, number 0. In line.py there are several.
+
+    They all use the same layers, but each has a memory of its own. `talk`
+    says which conversation is meant.
+    """
+
     def __init__(self, model_path, first, last):
         self.first, self.last = first, last
         self.config = load_config(model_path)
         self.layers = load_layers(model_path, first, last)
         self.rotary = Qwen2RotaryEmbedding(self.config)
-        self.reset()
+        self.memories = {}  # conversation number -> its memory
 
-    def reset(self):
-        """Forget everything."""
-        self.memory = DynamicCache()
-        self.seen = 0  # how many tokens the memory holds
+    @property
+    def seen(self):
+        """How many tokens the memory of conversation 0 holds."""
+        return self.seen_by(0)
+
+    def seen_by(self, talk):
+        return self.memories[talk].get_seq_length() if talk in self.memories else 0
+
+    def reset(self, talk=0):
+        """Forget everything about one conversation."""
+        self.memories.pop(talk, None)
 
     @torch.no_grad()
-    def run(self, grid):
+    def run(self, grid, talk=0):
         """Read new tokens: shape [1, tokens, 896] in, the same shape out. The memory grows."""
-        new = grid.shape[1]
-        # These steps are the ones Qwen2Model.forward takes in the library.
-        # The new tokens come after the ones we have already seen.
-        positions = torch.arange(self.seen, self.seen + new).unsqueeze(0)
+        memory = self.memories.setdefault(talk, DynamicCache())
+        # The new tokens come after the ones we have already seen. From here
+        # on, these are the steps that Qwen2Model.forward takes in the library.
+        seen = self.seen_by(talk)
+        positions = torch.arange(seen, seen + grid.shape[1]).unsqueeze(0)
         # The mask stops a token from looking at tokens that come after it.
         mask = create_causal_mask(
             config=self.config, inputs_embeds=grid, attention_mask=None,
-            cache=self.memory, position_ids=positions,
+            cache=memory, position_ids=positions,
         )
         rotation = self.rotary(grid, positions)
         try:
             for layer in self.layers:
                 grid = layer(
                     grid, attention_mask=mask, position_ids=positions,
-                    position_embeddings=rotation, cache=self.memory, use_cache=True,
+                    position_embeddings=rotation, cache=memory, use_cache=True,
                 )
         except Exception:
             # Some layers have read the new tokens and some have not (out of
             # memory, for example). No memory is better than a wrong one.
-            self.reset()
+            self.reset(talk)
             raise
-        self.seen += new
         return grid
 
-    def memory_since(self, position):
+    def memory_since(self, position, talk=0):
         """The memory of all tokens from `position` on: [layers, 2, heads, new_tokens, head_size]."""
         return torch.stack([
             torch.stack([layer.keys[0], layer.values[0]])[:, :, position:]
-            for layer in self.memory.layers
+            for layer in self.memories[talk].layers
         ])
 
-    def add_memory(self, grid):
+    def add_memory(self, grid, talk=0):
         """Take over memory that another copy of this shard made, without running any layer."""
+        memory = self.memories.setdefault(talk, DynamicCache())
         for number, (keys, values) in enumerate(grid):
-            self.memory.update(keys.unsqueeze(0), values.unsqueeze(0), number)
-        self.seen += grid.shape[3]
+            memory.update(keys.unsqueeze(0), values.unsqueeze(0), number)
 
     def memory_shape(self, new):
         """The shape that `add_memory` expects for `new` tokens."""

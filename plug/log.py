@@ -12,8 +12,13 @@ import torch
 
 
 class Log:
-    def __init__(self, stages):
+    """The log of one conversation. `talk` is its number, always 0 unless you use line.py."""
+
+    def __init__(self, stages, talk=0):
         self.stages = stages
+        self.talk = talk
+        self.diary_number = None      # its number in the diary, if there is one
+        self.seconds_per_token = None  # how fast the protected stage read the question, for `auto`
         self.clear()
 
     def clear(self):

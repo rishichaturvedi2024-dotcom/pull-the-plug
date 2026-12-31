@@ -1,205 +1,221 @@
-"""Turns the CSV files in bench/results into one picture per experiment.
+"""Turns the CSV files of one machine into one picture per experiment.
+
+    python -m bench.charts bench/results/windows     pictures go to bench/pictures/windows
+    python -m bench.charts some/folder --pictures some/other/folder
 
 Each title says what was found, and the number in it is worked out from the CSV
-when the picture is drawn. So a title can never disagree with the data, and
-after a new run you only have to draw the pictures again:
+when the picture is drawn. So a title can never disagree with the data. If the
+result is bad, the title says that too.
 
-    python -m bench.charts
-    python -m bench.charts --results some/folder --pictures some/other/folder
-
-Lines and bars show medians: one slow run, because the laptop was busy with
-something else, moves an average but not a median. The faint dots are the single
-runs, so you can see how much they differ.
+Bars and lines are medians, dots are single runs.
 """
 
 import argparse
-import csv
-import json
 from pathlib import Path
 from statistics import StatisticsError, median
 
-import matplotlib
+from bench.look import (COLOURS, GREY, MAIN, PLAIN, SECOND, STEPS, add_legend, draw_columns,
+                        draw_line, lying_bars, new_chart, save, set_style)
+from bench.tables import (describe_machine, different, middle, percent_change, pick, read, values)
 
-matplotlib.use("Agg")  # draw into files, no window needed
-import matplotlib.pyplot as plt
-from matplotlib import font_manager
-
-HERE = Path(__file__).parent
-
-# These three colours can also be told apart by people who are colour-blind.
-# A method keeps its colour in every picture.
-COLOURS = {"restart": "#f47230", "replay": "#257de0", "spare": "#00b894"}
-ONE_COLOUR = "#257de0"
-# The parts of a pause follow each other, so they go from light to dark.
-PARTS = {"notice": ("notice", "#84b9f3"), "find": ("find and load", "#338ced"),
-         "replay": ("read again", "#1b64be")}
-
-INK, GREY, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
+PICTURES = Path(__file__).parent / "pictures"
 
 
-# ---- reading the results ----
+def compared(new, old, less="less", more="more"):
+    """'85% shorter', or 'longer' if that is how it turned out."""
+    change = percent_change(new, old)
+    return f"{abs(change):.0f}% {less if change < 0 else more}"
 
-def number(text):
-    try:
-        return float(text)
-    except ValueError:
-        return text
-
-
-def read(folder, name):
-    with open(folder / f"{name}.csv", newline="", encoding="utf-8") as file:
-        return [{key: number(value) for key, value in row.items()}
-                for row in csv.DictReader(file)]
-
-
-def pick(rows, **wanted):
-    """The rows where every named column has the given value."""
-    return [row for row in rows if all(row[key] == value for key, value in wanted.items())]
-
-
-def values(rows, column):
-    """One column, without the runs that have no value there."""
-    return [row[column] for row in rows if row[column] != ""]
-
-
-def different(rows, column):
-    return sorted(set(values(rows, column)))
-
-
-def seconds(value):
-    return f"{value:.2g} s"  # two digits are enough: 0.12 s, 3.4 s, 12 s
-
-
-# ---- the look they share ----
-
-def set_style():
-    installed = set(font_manager.get_font_names())
-    for font in ("Segoe UI", "Inter", "Arial", "DejaVu Sans"):  # Windows has the first
-        if font in installed:
-            plt.rcParams["font.family"] = font
-            break
-    plt.rcParams.update({
-        "font.size": 11, "text.color": INK, "axes.labelcolor": GREY,
-        "xtick.color": GREY, "ytick.color": GREY, "axes.edgecolor": AXIS,
-        "axes.spines.top": False, "axes.spines.right": False, "axes.spines.left": False,
-        "axes.grid": True, "axes.grid.axis": "y", "grid.color": GRID, "grid.linewidth": 0.8,
-        "axes.axisbelow": True, "xtick.major.size": 0, "ytick.major.size": 0,
-        "legend.frameon": False, "lines.linewidth": 2,
-    })
-
-
-def new_picture(title, note, panels=1, height=5.0):
-    """An empty figure with the finding on top and the conditions below it."""
-    figure, axes = plt.subplots(1, panels, figsize=(9.5, height), squeeze=False)
-    figure.text(0.02, 0.965, title, fontsize=14, fontweight="bold", va="top")
-    figure.text(0.02, 0.895, note, fontsize=10, color=GREY, va="top")
-    figure.subplots_adjust(left=0.085, right=0.96, top=0.76, bottom=0.13, wspace=0.28)
-    return figure, list(axes[0])
-
-
-def draw_line(axis, rows, x, y, colour, name):
-    """The medians as a line, the single runs as faint dots."""
-    places = different(rows, x)
-    middles = [median(values(pick(rows, **{x: place}), y)) for place in places]
-    axis.scatter([row[x] for row in rows if row[y] != ""], values(rows, y),
-                 s=18, color=colour, alpha=0.3, linewidths=0)
-    axis.plot(places, middles, color=colour, label=name, marker="o", markersize=7,
-              markeredgecolor="white", markeredgewidth=1.5)
-
-
-def legend(figure, axis, corner="upper left", place=(0.012, 0.865)):
-    lines, names = axis.get_legend_handles_labels()
-    figure.legend(lines, names, loc=corner, ncols=len(names), bbox_to_anchor=place,
-                  handlelength=1.4, columnspacing=1.6)
-
-
-def save(figure, folder, name):
-    folder.mkdir(parents=True, exist_ok=True)
-    figure.savefig(folder / f"{name}.png", dpi=160, facecolor="white")
-    plt.close(figure)
-
-
-# ---- one function per experiment ----
 
 def draw_splitting(rows, machine):
-    names = list(dict.fromkeys(row["setup"] for row in rows))  # keeps their order
-    middles = {name: median(values(pick(rows, setup=name), "ms_per_token")) for name in names}
-    alone, split = middles["library"], middles[names[-1]]
-    change = (split / alone - 1) * 100
-    more_or_less = "longer" if change >= 0 else "less"
-    figure, [axis] = new_picture(
-        f"Split over {names[-1]}, each token takes {abs(change):.0f}% {more_or_less} than in one program",
-        f"Bars are medians, dots are single runs. No network delay. {machine}")
-    axis.bar(names, middles.values(), width=0.4, color=ONE_COLOUR)
-    for place, name in enumerate(names):
-        runs = values(pick(rows, setup=name), "ms_per_token")
-        axis.scatter([place + 0.28] * len(runs), runs, s=18, color=GREY, alpha=0.5, linewidths=0)
-        axis.annotate(f"{middles[name]:.0f}", (place, middles[name]), xytext=(0, 5),
-                      textcoords="offset points", ha="center", color=INK)
+    counts = different(rows, "workers")
+    groups = [pick(rows, workers=count) for count in counts]
+    names = ["the library,\nnot split" if count == 0 else f"{count:.0f} worker" + "s" * (count > 1)
+             for count in counts]
+    alone, split = middle(groups[0], "ms_per_token"), middle(groups[-1], "ms_per_token")
+    figure, [axis] = new_chart(
+        f"Split over {counts[-1]:.0f} workers, each token takes "
+        f"{compared(split, alone, 'less', 'more')} time than in one program",
+        "One conversation, no network delay. Bars are medians, dots are single runs.", machine)
+    draw_columns(axis, names, groups, "ms_per_token")
     axis.set_ylabel("milliseconds per token")
-    axis.set_xticks(range(len(names)), ["the library,\nnot split" if name == "library" else name
-                                        for name in names])
+    return figure
+
+
+def draw_memory(rows, machine):
+    whole, split = pick(rows, workers=0), pick(rows, workers=3)
+    programs = ["library", "coordinator", "worker 1", "worker 2", "worker 3"]
+    sizes = [middle(whole if program == "library" else split, program) / 1000 for program in programs]
+    figure, [axis] = new_chart(
+        "The largest program needs "
+        f"{compared(max(sizes[1:]), sizes[0])} memory than the whole model in one program",
+        f"All programs of the split model together need {compared(sum(sizes[1:]), sizes[0])}. "
+        "Real memory after writing 8 tokens.", machine, height=4.4, left=0.2)
+    axis.barh(range(5), sizes, height=0.45, color=[PLAIN] + [MAIN] * 4)
+    for place, size in enumerate(sizes):
+        axis.annotate(f"{size:.2f}", (size, place), xytext=(6, 0), textcoords="offset points", va="center")
+    lying_bars(axis, ["library, not split", *programs[1:]], "gigabytes")
+    axis.margins(x=0.08)
+    return figure
+
+
+def draw_throughput(rows, machine):
+    most = max(different(rows, "talks"))
+    calm = pick(rows, deaths=0)
+    bars = [(name, pick(calm, how=name, talks=most), PLAIN)
+            for name in ("library, one after another", "split, one after another")]
+    for talks in different(rows, "talks"):
+        bars.append((f"split, {talks:.0f} at once", pick(calm, how="split, all at once", talks=talks), MAIN))
+    for method in ("replay", "follow"):
+        bars.append((f"{most:.0f} at once, one dies ({method})", pick(rows, deaths=1, method=method), SECOND))
+    bars = [bar for bar in bars if bar[1]]  # a case that failed every time has no bar
+    speeds = [middle(group, "tokens_per_second") for _, group, _ in bars]
+
+    together = middle(pick(calm, how="split, all at once", talks=most), "tokens_per_second")
+    alone = middle(pick(calm, how="split, one after another"), "tokens_per_second")
+    right, asked = sum(values(rows, "right_answers")), sum(values(rows, "talks"))
+    figure, [axis] = new_chart(
+        f"{most:.0f} conversations at once: {compared(together, alone)} tokens per second "
+        "than one after another",
+        "Every program gets one processor core, because it stands for one laptop. "
+        f"{right:.0f} of {asked:.0f} answers were right, word for word.",
+        machine, height=2.6 + 0.38 * len(bars), left=0.27)
+    for place, ((_, group, colour), speed) in enumerate(zip(bars, speeds)):
+        axis.barh(place, speed, height=0.5, color=colour)
+        runs = values(group, "tokens_per_second")
+        axis.scatter(runs, [place + 0.36] * len(runs), s=12, color=GREY, alpha=0.5, linewidths=0)
+        axis.annotate(f"{speed:.1f}", (max([speed, *runs]), place), xytext=(6, 0),
+                      textcoords="offset points", va="center")
+    lying_bars(axis, [name for name, _, _ in bars], "tokens per second, all conversations together")
+    axis.margins(x=0.08)
+    return figure
+
+
+def draw_traffic(rows, machine):
+    methods = ["replay", "follow", "spare"]
+    work = [middle(pick(rows, method=method), "work_bytes") / 1000 for method in methods]
+    extra = [middle(pick(rows, method=method), "spare_bytes") / 1000 for method in methods]
+    figure, [axis] = new_chart(
+        f"To keep a spare ready, follow sends {compared(extra[1], extra[2])} extra than spare",
+        "Everything that is sent for one token, in one conversation over three workers.",
+        machine, height=3.8, left=0.1)
+    axis.barh(range(3), work, height=0.45, color=PLAIN, edgecolor="white", linewidth=1.5,
+              label="ordinary work")
+    axis.barh(range(3), extra, left=work, height=0.45, color=MAIN, edgecolor="white", linewidth=1.5,
+              label="extra, for the spare")
+    for place in range(3):
+        axis.annotate(f"+{extra[place]:.1f}", (work[place] + extra[place], place), xytext=(6, 0),
+                      textcoords="offset points", va="center")
+    lying_bars(axis, methods, "kilobytes per token")
+    axis.margins(x=0.08)
+    add_legend(figure, axis)
+    return figure
+
+
+def draw_mix(rows, machine):
+    methods = [method for method in ("spare", "follow", "auto") if pick(rows, method=method)]
+    best, usual = (middle(pick(rows, method=method), "spare_bytes") for method in (methods[-1], methods[0]))
+    figure, axes = new_chart(
+        f"Three short conversations and a long one: {methods[-1]} sends {compared(best, usual)} extra "
+        f"than {methods[0]}",
+        "What is sent to keep a spare ready, for each token of question and answer. "
+        "Bars are medians, dots are single runs.", machine, columns=3)
+    for axis, title, column in [(axes[0], "All four together", "spare_bytes"),
+                                (axes[1], "Only the short ones", "short"), (axes[2], "Only the long one", "long")]:
+        draw_columns(axis, methods, [pick(rows, method=method) for method in methods], column, 1 / 1000, "{:.1f}")
+        axis.set_title(title)
+        axis.set_ylabel("kilobytes per token")
+    return figure
+
+
+def draw_diary(rows, machine):
+    without, saved = pick(rows, diary="no"), pick(rows, diary="yes")
+    share = 100 * middle(saved, "saving_ms") / middle(saved, "ms_per_token")
+    figure, [whole, alone] = new_chart(
+        f"Saving every token in the diary takes {middle(saved, 'saving_ms'):.2g} ms, "
+        f"{share:.2g}% of the time for a token",
+        "Bars are medians, dots are single runs.", machine, columns=2)
+    draw_columns(whole, ["without diary", "with diary"], [without, saved], "ms_per_token")
+    whole.set_title("The whole token, milliseconds")
+    draw_columns(alone, ["with diary"], [saved], "saving_ms", form="{:.2g}")
+    alone.set_title("Only the saving, milliseconds")
+    alone.set_xlim(-1, 1)
+    return figure
+
+
+def draw_batch(rows, machine):
+    batches = different(rows, "batch")
+    groups = [pick(rows, batch=batch) for batch in batches]
+    names = ["none" if batch == 0 else f"{batch:.0f}" for batch in batches]
+    small, usual, large = (pick(rows, batch=batch) for batch in (batches[1], 16, batches[-1]))
+    figure, axes = new_chart(
+        f"Batches of 16 give the spare {compared(middle(usual, 'spare_work_ms'), middle(small, 'spare_work_ms'))} "
+        f"work than batches of {batches[1]:.0f}",
+        "The method follow. The spare runs on the same machine, so its work slows down the others. "
+        "Bars are medians, dots are single runs.", machine, columns=3)
+    for axis, title, column, scale, form, some in [
+            (axes[0], "Work of the spare,\nprocessor ms per token", "spare_work_ms", 1, "{:.0f}", slice(1, None)),
+            (axes[1], "Writing speed while nobody\ndies, ms per token", "ms_per_token", 1, "{:.0f}", slice(None)),
+            (axes[2], "Pause if a worker dies at the\nworst moment, seconds", "pause", 1, "{:.2f}", slice(None))]:
+        draw_columns(axis, names[some], groups[some], column, scale, form)
+        axis.set_title(title)
+        axis.set_xlabel("tokens in a batch")
     return figure
 
 
 def draw_pause(rows, machine):
     longest = max(different(rows, "written"))
-    total = {method: median(values(pick(rows, method=method, written=longest), "total"))
-             for method in COLOURS}
-    figure, [lines, bars] = new_picture(
-        f"After {longest:.0f} tokens, restarting pauses for {seconds(total['restart'])}, "
-        f"replay {seconds(total['replay'])}, a warm spare {seconds(total['spare'])}",
-        f"One of three workers is killed. Lines are medians, dots are single runs. {machine}",
-        panels=2)
+    last = pick(rows, written=longest)
+    methods = [method for method in COLOURS if pick(last, method=method)]
+    total = {method: middle(pick(last, method=method), "total") for method in methods}
+    figure, [lines, bars] = new_chart(
+        f"After {longest:.0f} tokens, follow pauses {compared(total['follow'], total['replay'], 'shorter', 'longer')} "
+        f"than replay and {compared(total['follow'], total['restart'], 'shorter', 'longer')} than restart",
+        "One of three workers is killed. Lines and bars are medians, dots are single runs.",
+        machine, columns=2)
 
-    for method, colour in COLOURS.items():
-        draw_line(lines, pick(rows, method=method), "written", "total", colour, method)
+    for method in methods:
+        draw_line(lines, pick(rows, method=method), "written", "total", COLOURS[method], method)
     lines.set_ylim(bottom=0)
-    lines.set_xticks(different(rows, "written"))
+    lines.set_xticks(different(rows, "written"), [f"{written:.0f}" for written in different(rows, "written")])
     lines.set_xlabel("tokens already written when the worker died")
     lines.set_ylabel("pause in seconds")
-    legend(figure, lines)
+    add_legend(figure, lines)
 
-    draw_parts(bars, pick(rows, written=longest))
-    legend(figure, bars, "upper right", (0.97, 0.865))
+    draw_parts(bars, last, sorted(total, key=total.get, reverse=True))
     bars.set_xlabel(f"seconds, after {longest:.0f} tokens")
+    add_legend(figure, bars, right=True)
     return figure
 
 
-def draw_parts(axis, rows):
+def draw_parts(axis, rows, methods):
     """Bars that show what the time was spent on."""
-    methods = list(COLOURS)[::-1]  # the first one ends up on top
     start = [0.0] * len(methods)
-    for part, (label, colour) in PARTS.items():
-        middles = [median(values(pick(rows, method=method), part)) for method in methods]
-        axis.barh(methods, middles, left=start, height=0.4, color=colour,
-                  edgecolor="white", linewidth=1.5, label=label)
-        start = [old + new for old, new in zip(start, middles)]
-    axis.grid(axis="x")
-    axis.grid(axis="y", visible=False)
-    axis.tick_params(axis="y", labelcolor=INK)
+    for part, name, colour in zip(("notice", "find", "replay"),
+                                  ("notice", "find and load", "read again"), STEPS):
+        sizes = [middle(pick(rows, method=method), part) for method in methods]
+        axis.barh(range(len(methods)), sizes, left=start, height=0.4, color=colour,
+                  edgecolor="white", linewidth=1.5, label=name)
+        start = [old + new for old, new in zip(start, sizes)]
+    lying_bars(axis, methods, "seconds")
 
 
 def draw_network(rows, machine):
-    slow = pick(rows, limit="delay", method="replay")
-    first, last = min(different(slow, "delay_ms")), max(different(slow, "delay_ms"))
-    before = median(values(pick(slow, delay_ms=first), "ms_per_token"))
-    after = median(values(pick(slow, delay_ms=last), "ms_per_token"))
-    figure, axes = plt.subplots(2, 2, figsize=(9.5, 7.6))
-    figure.text(0.02, 0.975, f"{last:.0f} ms of network delay makes each token "
-                f"{after / before:.1f} times as slow", fontsize=14, fontweight="bold", va="top")
-    figure.text(0.02, 0.93, "All three workers sit behind the bad network; one is killed. "
-                f"Medians, with single runs as dots. {machine}", fontsize=10, color=GREY, va="top")
-    figure.subplots_adjust(left=0.085, right=0.96, top=0.82, bottom=0.08, wspace=0.24, hspace=0.42)
-
+    slow = pick(rows, limit="delay", method="follow")
+    last = max(different(slow, "delay_ms"))
+    before = middle(pick(slow, delay_ms=0), "ms_per_token")
+    after = middle(pick(slow, delay_ms=last), "ms_per_token")
+    figure, axes = new_chart(
+        f"{last:.0f} ms of network delay makes each token {after / before:.1f} times as slow",
+        "All workers sit behind a bad network, and one of them is killed. "
+        "Lines are medians, dots are single runs.", machine, columns=2, rows=2, height=7.8)
     for column, (limit, x, label) in enumerate([
             ("delay", "delay_ms", "network delay, one way, in milliseconds"),
             ("speed", "mbps", "network speed in megabits per second")]):
-        for axis, y, what in [(axes[0][column], "ms_per_token", "milliseconds per token"),
-                              (axes[1][column], "total", "pause in seconds")]:
-            for method in ("replay", "spare"):
-                part = pick(rows, limit=limit, method=method)
-                draw_line(axis, part, x, y, COLOURS[method], method)
+        for axis, y, what in [(axes[column], "ms_per_token", "milliseconds per token"),
+                              (axes[column + 2], "total", "pause in seconds")]:
+            for method in ("follow", "spare", "replay"):
+                draw_line(axis, pick(rows, limit=limit, method=method), x, y, COLOURS[method], method)
             if limit == "speed":
                 axis.set_xscale("log")  # 5, 20 and 100 would be squeezed together
                 axis.minorticks_off()
@@ -208,39 +224,33 @@ def draw_network(rows, machine):
             axis.set_ylim(bottom=0)
             axis.set_xlabel(label)
             axis.set_ylabel(what)
-    legend(figure, axes[0][0], place=(0.012, 0.905))
+    add_legend(figure, axes[0])
     return figure
 
 
 def draw_patience(rows, machine):
     quiet, cut = pick(rows, test="nobody dies"), pick(rows, test="cut")
-    shortest, longest = min(different(rows, "patience")), max(different(rows, "patience"))
-    alarms = {patience: false_alarms_per_minute(pick(quiet, patience=patience))
-              for patience in different(quiet, "patience")}
-    wait = median(values(pick(cut, patience=longest), "seconds_to_notice"))
-    figure, [left, right] = new_picture(
-        f"Patience {shortest:g} s: {alarms[shortest]:.0f} false alarms a minute. "
-        f"Patience {longest:g} s: {alarms[longest]:.0f}, but {wait:.1f} s to notice a cut",
-        f"A shaky network that drops out for a moment every few seconds. {machine}", panels=2)
-
-    names = [f"{patience:g}" for patience in alarms]
-    left.bar(names, alarms.values(), width=0.35, color=ONE_COLOUR)
-    for place, count in enumerate(alarms.values()):
-        left.annotate(f"{count:.1f}", (place, count), xytext=(0, 5),
-                      textcoords="offset points", ha="center", color=INK)
-    left.set_ylim(0, max(1, 1.15 * max(alarms.values())))
-    left.set_title("Nobody dies: false alarms per minute", loc="left", fontsize=11)
+    steps = different(rows, "patience")
+    alarms = [false_alarms_per_minute(pick(quiet, patience=patience)) for patience in steps]
+    wait = middle(pick(cut, patience=steps[-1]), "seconds_to_notice")
+    figure, [left, right] = new_chart(
+        f"Patience {steps[0]:g} s: {alarms[0]:.0f} false alarms a minute. "
+        f"Patience {steps[-1]:g} s: {alarms[-1]:.0f}, but {wait:.1f} s to notice a cut",
+        "Left: a shaky network that drops out for up to 1.5 s, every few seconds. "
+        "Right: one worker's Wi-Fi is cut.", machine, columns=2)
+    names = [f"{patience:g}" for patience in steps]
+    left.bar(names, alarms, width=0.35, color=MAIN)
+    for place, count in enumerate(alarms):
+        left.annotate(f"{count:.1f}", (place, count), xytext=(0, 5), textcoords="offset points", ha="center")
+    left.set_ylim(0, max(1, 1.15 * max(alarms)))
+    left.set_title("Nobody dies: false alarms per minute")
     left.set_xlabel("patience in seconds")
-    left.set_ylabel("false alarms per minute")
 
-    draw_line(right, cut, "patience", "seconds_to_notice", ONE_COLOUR, "time to notice")
-    right.annotate(f"{wait:.1f} s", (longest, wait), xytext=(-8, 6),
-                   textcoords="offset points", ha="right", color=INK)
-    right.set_title("The Wi-Fi is cut: time to notice", loc="left", fontsize=11)
+    draw_line(right, cut, "patience", "seconds_to_notice", MAIN, "time to notice")
+    right.set_title("Cut: seconds until it is noticed")
     right.set_ylim(bottom=0)
-    right.set_xticks(different(cut, "patience"), names)
+    right.set_xticks(steps, names)
     right.set_xlabel("patience in seconds")
-    right.set_ylabel("seconds")
     return figure
 
 
@@ -249,12 +259,12 @@ def false_alarms_per_minute(rows):
 
 
 def draw_prediction(rows, machine):
-    misses = [abs(row["predicted"] / row["measured"] - 1) * 100 for row in rows]
-    figure, [axis] = new_picture(
+    misses = [abs(percent_change(row["predicted"], row["measured"])) for row in rows]
+    figure, [axis] = new_chart(
         f"Half of the predicted pauses are within {median(misses):.0f}% of the real one",
-        f"Each dot is one real recovery. On the line, the formula was exactly right. {machine}",
-        height=6.2)
-    for method in ("replay", "spare"):
+        "Each dot is one real recovery. On the line, the formula was exactly right.",
+        machine, height=6.4)
+    for method in ("follow", "spare", "replay"):
         part = pick(rows, method=method)
         axis.scatter(values(part, "predicted"), values(part, "measured"), s=45, alpha=0.7,
                      color=COLOURS[method], edgecolor="white", linewidth=1, label=method)
@@ -263,18 +273,18 @@ def draw_prediction(rows, machine):
     axis.plot([low, high], [low, high], color=GREY, linewidth=1.2, linestyle=(0, (6, 4)))
     # Pauses go from milliseconds to seconds. On a normal axis the short ones
     # would all sit in one corner, so each step on these axes multiplies.
-    for set_scale, set_ticks in [(axis.set_xscale, axis.set_xticks),
-                                 (axis.set_yscale, axis.set_yticks)]:
-        set_scale("log")
-        ticks = [t for t in (0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30) if low <= t <= high]
-        set_ticks(ticks, [f"{tick:g}" for tick in ticks])
+    ticks = [tick for tick in (0.003, 0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30) if low <= tick <= high]
+    axis.set_xscale("log")
+    axis.set_yscale("log")
+    axis.set_xticks(ticks, [f"{tick:g}" for tick in ticks])
+    axis.set_yticks(ticks, [f"{tick:g}" for tick in ticks])
     axis.minorticks_off()
     axis.set_xlim(low, high)
     axis.set_ylim(low, high)
     axis.grid(axis="x")
     axis.set_xlabel("predicted pause in seconds")
     axis.set_ylabel("measured pause in seconds")
-    legend(figure, axis)
+    add_legend(figure, axis)
     return figure
 
 
@@ -282,61 +292,47 @@ def draw_same_text(rows, machine):
     same = sum(row["same_tokens"] for row in rows)
     questions = list(dict.fromkeys(row["question"] for row in rows))
     # The tiny number is for a change of exactly 0, which has no place on this axis.
-    difference = [max(1e-7, *values(pick(rows, question=q), "difference_before"),
-                      *values(pick(rows, question=q), "difference_after")) for q in questions]
-    lead = [min(values(pick(rows, question=q), "smallest_lead")) for q in questions]
-    closest_call = min(best / change for best, change in zip(lead, difference))
-    figure, [axis] = new_picture(
+    changes = [max(1e-7, *values(pick(rows, question=question), "difference_before"),
+                   *values(pick(rows, question=question), "difference_after")) for question in questions]
+    leads = [min(values(pick(rows, question=question), "smallest_lead")) for question in questions]
+    closest_call = min(lead / change for lead, change in zip(leads, changes))
+    figure, [axis] = new_chart(
         f"{same:.0f} of {len(rows)} answers were identical after a worker was killed",
-        "Reading the log again changes the scores a little. The best token's lead over the second\n"
-        f"best was never less than {int(closest_call):,} times that change. {machine}",
-        height=2.8 + 0.5 * len(questions))
-    places = range(len(questions))[::-1]
-    axis.hlines(places, difference, lead, color=AXIS, linewidth=2, zorder=1)
-    for numbers, colour, name in [
-            (difference, COLOURS["restart"], "largest change in any score"),
-            (lead, COLOURS["replay"], "smallest lead of the best token")]:
+        "Reading the log again changes the scores a little. The best token's lead over the second "
+        f"best was never less than {int(closest_call):,} times that.",
+        machine, height=2.6 + 0.45 * len(questions), left=0.32)
+    places = range(len(questions))
+    axis.hlines(places, changes, leads, color=PLAIN, linewidth=2, zorder=1)
+    for numbers, colour, name in [(changes, SECOND, "largest change in any score"),
+                                  (leads, MAIN, "smallest lead of the best token")]:
         axis.scatter(numbers, places, s=70, color=colour, edgecolor="white", linewidth=1.5,
                      label=name, zorder=2)
     axis.set_xscale("log")
     axis.minorticks_off()
     axis.xaxis.set_major_formatter(lambda value, _: f"{value:.7f}".rstrip("0").rstrip("."))
-    axis.set_yticks(places, questions)
-    axis.tick_params(axis="y", labelcolor=INK)
-    axis.set_ylim(-0.6, len(questions) - 0.4)
-    axis.grid(axis="x")
-    axis.grid(axis="y", visible=False)
-    axis.set_xlabel("difference between two scores (each step to the right is 10 times more)")
-    figure.subplots_adjust(left=0.32, top=0.72, bottom=0.15)
-    legend(figure, axis, place=(0.012, 0.825))
+    lying_bars(axis, questions, "difference between two scores (each step to the right is 10 times more)")
+    axis.margins(y=0.12)
+    add_legend(figure, axis)
     return figure
 
 
-PICTURES = {
-    "splitting": draw_splitting,
-    "pause": draw_pause,
-    "network": draw_network,
-    "patience": draw_patience,
-    "prediction": draw_prediction,
-    "same_text": draw_same_text,
+CHARTS = {
+    "splitting": draw_splitting, "memory": draw_memory, "throughput": draw_throughput,
+    "traffic": draw_traffic, "mix": draw_mix, "diary": draw_diary, "batch": draw_batch, "pause": draw_pause, "network": draw_network,
+    "patience": draw_patience, "prediction": draw_prediction, "same_text": draw_same_text,
 }
-
-
-def describe(folder):
-    """A few words about the computer, from machine.json."""
-    machine = json.loads((folder / "machine.json").read_text(encoding="utf-8"))
-    return f"{machine['model']} on {machine['cpu']}, {machine['cores']} cores."
 
 
 def draw_all(results, pictures):
     set_style()
-    machine = describe(results)
-    for name, draw in PICTURES.items():
-        if not (results / f"{name}.csv").exists():
-            print(f"no {name}.csv yet, skipped")
+    machine = describe_machine(results)
+    for name, draw in CHARTS.items():
+        rows = read(results, name)
+        if not rows:
+            print(f"no rows for {name}, skipped")
             continue
         try:
-            save(draw(read(results, name), machine), pictures, name)
+            save(draw(rows, machine), pictures, name)
             print(pictures / f"{name}.png")
         except (StatisticsError, ValueError, IndexError) as problem:
             # Some cases have no rows, so the run was probably stopped halfway.
@@ -345,10 +341,10 @@ def draw_all(results, pictures):
 
 def main():
     parser = argparse.ArgumentParser(description="Draw the results of bench/run.py.")
-    parser.add_argument("--results", type=Path, default=HERE / "results")
-    parser.add_argument("--pictures", type=Path, default=HERE / "pictures")
-    args = parser.parse_args()
-    draw_all(args.results, args.pictures)
+    parser.add_argument("results", type=Path, help="a folder with CSV files")
+    parser.add_argument("--pictures", type=Path, help="where the pictures go")
+    options = parser.parse_args()
+    draw_all(options.results, options.pictures or PICTURES / options.results.name)
 
 
 if __name__ == "__main__":

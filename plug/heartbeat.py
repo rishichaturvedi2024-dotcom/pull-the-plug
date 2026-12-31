@@ -80,11 +80,19 @@ class Heartbeat:
 
 
 class Link:
-    """One worker, as the coordinator sees it: a connection for work, guarded by a heartbeat."""
+    """One worker, as the coordinator sees it: a connection for work, guarded by a heartbeat.
 
-    def __init__(self, address, every, patience):
+    `purpose` is "stages" for ordinary work and "spare" while the worker is
+    kept ready for a death. We count the bytes for each apart, so we can see
+    what being prepared costs.
+    """
+
+    def __init__(self, address, every, patience, purpose="stages", timeout=3.0):
         self.address = tuple(address)
-        self.sock = connect(self.address, timeout=patience)
+        self.purpose = purpose
+        self.traffic = {"stages": 0, "spare": 0}
+        self.closed = False
+        self.sock = connect(self.address, timeout)
         self.heartbeat = Heartbeat(self.address, every, patience)
         try:
             ready, _ = self._ask({"type": "hello"}, "ready")
@@ -98,42 +106,50 @@ class Link:
         self._ask({"type": "load", "layers": layers}, "loaded")
         self.layers = layers
 
-    def start(self, run):
-        """Empty the worker's memory."""
-        self._ask({"type": "start", "run": run, "layers": self.layers}, "started")
+    # `run` is the number of the current run, and `talk` the number of the conversation.
 
-    def read(self, run, position, grid, want_memory=False):
-        """Let the worker read new tokens. Returns its output, and its new memory or None."""
+    def start(self, run, talk=0):
+        """Empty the worker's memory, for a new conversation."""
+        self._ask({"type": "start", "run": run, "layers": self.layers, "talk": talk}, "started")
+
+    def forget(self, run, talk=0):
+        """This conversation is over, so its memory can go."""
+        self._ask({"type": "forget", "run": run, "layers": self.layers, "talk": talk}, "forgotten")
+
+    def read(self, run, position, grid, talk=0, want_memory=False, want_output=True):
+        """Let the worker read new tokens. Returns its output and its new memory, or None for each."""
         about = {"run": run, "position": position}
-        question = {"type": "run", **about, "layers": self.layers, "want_memory": want_memory}
+        question = {"type": "run", **about, "layers": self.layers, "talk": talk,
+                    "want_memory": want_memory, "want_output": want_output}
         _, output = self._ask(question, "result", grid, about)
         memory = None
         if want_memory:
             try:
-                _, memory = self._wait_for("memory", about)
+                _, memory = self._wait_for("memory", about, "spare")
             except Closed:
                 pass  # we have the output, and that is what counts. The next question will fail
         return output, memory
 
-    def store(self, run, position, memory):
+    def store(self, run, position, memory, talk=0):
         """Give the worker memory that another worker made. Returns how many tokens it now holds."""
-        question = {"type": "memory", "run": run, "position": position, "layers": self.layers}
+        question = {"type": "memory", "run": run, "position": position, "layers": self.layers, "talk": talk}
         stored, _ = self._ask(question, "stored", memory)
         return stored["seen"]
 
     def close(self):
+        self.closed = True
         self.heartbeat.stop()
         self.sock.close()
 
     def _ask(self, question, answer_type, grid=None, about=None):
         try:
-            send(self.sock, question, grid, self.heartbeat.alive)
-            return self._wait_for(answer_type, about or {})
+            self.traffic[self.purpose] += send(self.sock, question, grid, self.heartbeat.alive)
+            return self._wait_for(answer_type, about or {}, self.purpose)
         except Closed:
             self.heartbeat.declare_dead("closed")  # does nothing if the heartbeat noticed first
             raise
 
-    def _wait_for(self, answer_type, about):
+    def _wait_for(self, answer_type, about, purpose):
         """Read answers until the right one comes.
 
         An answer with another run number or position belongs to an old
@@ -141,6 +157,7 @@ class Link:
         """
         while True:
             header, grid = receive(self.sock, self.heartbeat.alive)
+            self.traffic[purpose] += header["bytes"]
             if header["type"] == "error":
                 # It lives, but it lost our memory or our layers. That is as
                 # bad as dead, so we hang up and let the recovery replace it.

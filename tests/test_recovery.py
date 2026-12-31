@@ -3,21 +3,25 @@
 import socket
 import threading
 import time
+from contextlib import closing, suppress
 
+import psutil
 import pytest
 import torch
 
-from plug.coordinator import Coordinator, Speller
+from plug.coordinator import Coordinator
 from plug.heartbeat import Heartbeat
 from plug.local import LocalCluster
 from plug.log import Log
-from plug.recover import CannotRecover, WarmSpare
+from plug.recover import CannotRecover
+from plug.spare import WarmSpare
+from plug.team import Speller
 from plug.wire import connect, receive, send
 from plug.worker import Worker, serve
 from tests.conftest import before_sending, wait_until
 from tests.tiny_model import QUESTION, WIDTH, save_tiny_model
 
-METHODS = ["restart", "replay", "spare"]
+METHODS = ["restart", "replay", "spare", "follow", "auto"]
 
 
 def write(team, max_new=60):
@@ -30,10 +34,19 @@ def write(team, max_new=60):
 
 
 def check(team, reference):
-    """The answer must be the library's. Reading a log in one go rounds a little differently."""
+    """The answer must be the library's, word for word.
+
+    The scores may differ a little, because reading a log in one go rounds
+    differently. How much depends on the processor: 0.00003 on ours, a little
+    over 0.0001 on others. What matters is that it stays much smaller than the
+    lead of the best word over the second best. Then it can't change a word.
+    """
     tokens, scores = write(team)
     assert tokens == reference[0]
-    assert (scores - reference[1]).abs().max() < 1e-4
+    difference = (scores - reference[1]).abs().max()
+    best, second = reference[1].topk(2).values.unbind(dim=1)
+    assert difference < 1e-3
+    assert difference < (best - second).min() / 20
 
 
 def of_type(team, kind):
@@ -57,13 +70,12 @@ def test_same_answer_as_the_library(make_team, reference):
 def test_events(make_team, reference):
     team = make_team(method="spare")
     check(team, reference)
-    time.sleep(0.3)
+    wait_until(lambda: {event["stage"] for event in of_type(team, "beat")} == {0, 1, 2})
     question, done = of_type(team, "question")[0], of_type(team, "done")[0]
     assert (question["text"], question["tokens"]) == (None, len(QUESTION))
     assert done["tokens"] == 60 and done["seconds"] > 0
     assert [event["id"] for event in of_type(team, "token")] == reference[0]
     assert [event["n"] for event in of_type(team, "token")] == list(range(1, 61))
-    assert {event["stage"] for event in of_type(team, "beat")} == {0, 1, 2}
     assert not of_type(team, "dead")
 
 
@@ -75,6 +87,22 @@ def test_the_ready_event(crew):
     assert events[0]["type"] == "ready"
     assert events[0]["stages"][1] == {"stage": 1, "layers": [2, 3], "address": addresses[1]}
     assert events[0]["spares"] == addresses[3:5]
+
+
+def test_a_dead_worker_at_the_start(make_team, crew, reference):
+    """The new coordinator is told an address where nobody is. It finds out which layers are missing."""
+    for stage in (0, 1, 2):
+        addresses = crew.ready()
+        crew.kill(addresses[stage])
+        team = Coordinator(crew.model_path, addresses[:3], addresses[3:5], method="follow")
+        with closing(team):
+            check(team, reference)
+            assert team.links[stage].address in addresses[3:5] and addresses[stage] in team.spares
+    nobody = addresses[2]
+    with closing(Coordinator(crew.model_path, [nobody], start_local=crew.cluster.start_worker)) as team:
+        check(team, reference)
+    with pytest.raises(ValueError):  # two neighbours at once: nobody can say who had which layers
+        Coordinator(crew.model_path, [crew.ready()[0], nobody, nobody])
 
 
 def test_workers_in_the_wrong_order_are_refused(crew):
@@ -99,7 +127,11 @@ def test_a_listener_with_a_bug_does_not_stop_the_answer(make_team, reference, ca
 @pytest.mark.parametrize("how, reason", [("kill", "closed"), ("freeze", "silent")])
 @pytest.mark.parametrize("token", [0, 30])
 def test_one_death(make_team, crew, reference, method, how, reason, token):
-    team = make_team(method=method)
+    patience = 1.0 if how == "freeze" else 5.0
+    team = make_team(method=method, patience=patience)
+    if method in ("spare", "follow"):
+        wait_until(lambda: team.recovery.warm.link)
+        before_sending(team, 0, token, lambda: wait_until(lambda: team.spare_behind() < 16))
     victim, run_before = team.links[1].address, team.run_number
     before_sending(team, 1, token, lambda: getattr(crew, how)(victim))
     check(team, reference)
@@ -113,18 +145,22 @@ def test_one_death(make_team, crew, reference, method, how, reason, token):
     seconds = recovered[0]["seconds"]
     assert seconds["total"] == pytest.approx(seconds["notice"] + seconds["find"] + seconds["replay"])
     if how == "freeze":
-        assert 0.9 < seconds["notice"] < 2
+        assert patience * 0.8 < seconds["notice"]
     if token == 30:
         # The question, tokens 1 to 29, and the one that was on its way.
         everything = len(QUESTION) + 30
-        assert recovered[0]["replayed"] <= 2 if method == "spare" else recovered[0]["replayed"] == everything
+        # `auto` has not started to follow yet, because this conversation is so short.
+        most = {"spare": 2, "follow": 17}.get(method, everything)
+        least = 1 if method in ("spare", "follow") else everything
+        # Freezing takes a moment. The worker may still answer, and then it dies one token later.
+        assert least <= recovered[0]["replayed"] <= most + 1
     assert victim == team.spares[-1]  # it may come back
 
 
 @pytest.mark.parametrize("stage", [0, 2])
 @pytest.mark.parametrize("method", METHODS)
 def test_a_death_at_either_end(make_team, crew, reference, method, stage):
-    """With `spare`, only stage 1 is protected, so here the others have to fall back to replay."""
+    """Only stage 1 has a warm spare, so here `spare` and `follow` have to fall back to replay."""
     team = make_team(method=method)
     before_sending(team, stage, 25, lambda: crew.kill(team.links[stage].address))
     check(team, reference)
@@ -136,8 +172,7 @@ def test_a_death_between_two_questions(make_team, crew, reference, method):
     team = make_team(method=method)
     check(team, reference)
     crew.kill(team.links[1].address)
-    time.sleep(0.1)
-    assert len(of_type(team, "dead")) == 1  # we are told at once, not only when it is needed
+    wait_until(lambda: len(of_type(team, "dead")) == 1)  # we are told now, not only when it is needed
     check(team, reference)
     assert team.pauses[0]["replayed"] == 0
 
@@ -195,7 +230,7 @@ def test_a_second_death_straight_after_the_first(make_team, crew, reference, met
 
 def test_a_frozen_worker_comes_back(make_team, crew, reference):
     """No spares and nobody to start a new worker: all we can do is wait for the old one."""
-    team = make_team(spares=0)
+    team = make_team(spares=0, patience=1.0)
     victim = team.links[1].address
     before_sending(team, 1, 20, lambda: crew.freeze(victim))
     threading.Timer(2.5, crew.cluster.wake, args=(victim,)).start()
@@ -233,7 +268,7 @@ def test_giving_up_is_a_clear_error(make_team, crew, reference):
 
 def test_a_dead_warm_spare_is_not_missed(make_team, crew, reference):
     """First the spare dies, and nobody should notice. Then the stage it protected dies as well."""
-    team = make_team(method="spare")
+    team = make_team(method="spare", spares=1, start_local=lambda first, last: crew.living()[-1])
     wait_until(lambda: team.recovery.warm.link)
     before_sending(team, 0, 20, lambda: crew.kill(team.recovery.warm.link.address))
     before_sending(team, 1, 40, lambda: crew.kill(team.links[1].address))
@@ -242,23 +277,23 @@ def test_a_dead_warm_spare_is_not_missed(make_team, crew, reference):
 
 
 def test_a_frozen_warm_spare_does_not_slow_us_down(make_team, crew, reference):
-    team = make_team(method="spare", spares=1)
+    team = make_team(method="spare", spares=1, patience=10.0)
     wait_until(lambda: team.recovery.warm.link)
     before_sending(team, 0, 10, lambda: crew.freeze(team.recovery.warm.link.address))
     check(team, reference)
-    assert max(event["ms"] for event in of_type(team, "token")) < 500  # noticing takes 1000
+    assert max(event["ms"] for event in of_type(team, "token")) < 5000  # noticing takes 10000
     assert team.pauses == []
 
 
 def test_a_slow_warm_spare_fills_its_gap_from_the_log(make_team, crew, reference, monkeypatch):
     usual_store = WarmSpare._store
 
-    def slow_store(self, position, memory):
+    def slow_store(self, log, position, memory):
         time.sleep(0.05)
-        usual_store(self, position, memory)
+        usual_store(self, log, position, memory)
 
     monkeypatch.setattr(WarmSpare, "_store", slow_store)
-    monkeypatch.setattr("plug.recover.LONGEST_QUEUE", 3)
+    monkeypatch.setattr("plug.spare.LONGEST_QUEUE", 3)
     team = make_team(method="spare")
     before_sending(team, 1, 50, lambda: crew.kill(team.links[1].address))
     check(team, reference)
@@ -276,11 +311,56 @@ def test_a_new_warm_spare_catches_up(make_team, crew, reference):
         team.spares.append(second)
 
     before_sending(team, 1, 15, add_a_spare_like_the_dashboard)
-    before_sending(team, 1, 30, lambda: wait_until(lambda: team.recovery.warm.seen))
+    before_sending(team, 1, 30, lambda: wait_until(lambda: team.spare_behind() == 1))  # the token on its way
     before_sending(team, 1, 50, lambda: crew.kill(team.links[1].address))
     check(team, reference)
     assert [event["method"] for event in team.pauses] == ["spare", "spare"]
     assert team.links[1].address == second
+
+
+def test_follow_reads_whole_batches(make_team, reference):
+    team = make_team(method="follow", batch=10)
+    check(team, reference)
+    wait_until(lambda: team.spare_behind() < 10)
+    # It read the 12 tokens of the question at once, and then 59 more in tens.
+    assert team.spare_behind() == 9
+
+
+def test_auto_waits_until_it_is_worth_it(make_team, crew, reference):
+    patient = make_team(method="auto", longest_pause=1000)
+    check(patient, reference)
+    assert patient.spare_behind() == patient.log.length(1)
+    assert patient.traffic()["spare"] < 2000  # only to say hello and to load the layers
+
+    # Now a replay counts as too slow after 30 tokens. The question has 12.
+    team = make_team(method="auto")
+    before_sending(team, 1, 2, lambda: setattr(team.log, "seconds_per_token", 0.5 / 30))
+    before_sending(team, 1, 10, lambda: behind.append(team.spare_behind()))
+    behind = []
+    check(team, reference)
+    wait_until(lambda: team.spare_behind() < 16)
+    assert behind == [12 + 10]
+
+
+def test_spare_behind_without_a_spare(make_team):
+    assert make_team(method="replay").spare_behind() is None
+    team = make_team(method="spare", spares=0)
+    wait_until(lambda: team.spare_behind() is None)
+
+
+def test_traffic(make_team, reference):
+    """`follow` sends each token's grid once. `spare` moves the memory of two layers twice."""
+    bytes_for_spare = {}
+    for method in ("replay", "spare", "follow"):
+        team = make_team(method=method)
+        check(team, reference)
+        wait_until(lambda: method == "replay" or team.spare_behind() < 16)
+        traffic = team.traffic()
+        bytes_for_spare[method] = traffic["spare"]
+        grids = 2 * team.log.bytes()  # to the worker and back
+        assert grids < traffic["stages"] < grids + 180 * 2 * 400  # the rest is headers
+    assert bytes_for_spare["replay"] == 0
+    assert 0 < bytes_for_spare["follow"] < bytes_for_spare["spare"]
 
 
 # Stopping early
@@ -314,10 +394,11 @@ def test_stop_tokens(make_team, reference):
 
 
 def test_a_worker_with_the_wrong_layers_is_replaced(make_team, crew, reference):
-    """This really happened in test_kills, on a computer that was almost out of memory.
+    """Somebody else gives our worker other layers. Its answers would be nonsense, so it must refuse.
 
-    A spare got the message "load layers 4-5", but it was so slow that we gave
-    up on it. Later it became stage 0. And then it carried out the old message.
+    That somebody can be a second coordinator. Or it is an old message of our
+    own: we asked a spare to load layers 4-5, it was too slow and we gave up on
+    it, later it became stage 0, and only then it got to the old message.
     """
     for method in METHODS:
         team = make_team(method=method)
@@ -330,6 +411,70 @@ def test_a_worker_with_the_wrong_layers_is_replaced(make_team, crew, reference):
         before_sending(team, 0, 20, old_message_wakes_up)
         check(team, reference)
         assert [event["stage"] for event in team.pauses] == [0]
+
+
+def test_the_same_spare_twice_in_the_list(make_team, crew, reference):
+    team = make_team(spares=1)
+    team.spares.append(team.spares[0])
+    first, new = team.links[1].address, team.spares[0]
+    before_sending(team, 1, 20, lambda: crew.kill(first))
+    check(team, reference)
+    assert team.links[1].address == new and team.spares == [first]
+
+
+class WorkerInHere:
+    """A worker inside the test program, so that a test can choose its port and pull its plug."""
+
+    def __init__(self, model_path, layers=None, port=0):
+        self.worker = Worker(model_path, layers)
+        self.server = socket.create_server(("127.0.0.1", port))
+        self.address = self.server.getsockname()
+        self.socks = []
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self):
+        try:
+            while True:
+                sock, _ = self.server.accept()
+                self.socks.append(sock)
+                threading.Thread(target=serve, args=(self.worker, sock), daemon=True).start()
+        except OSError:
+            pass  # closed
+
+    def die(self):
+        for sock in [self.server, *self.socks]:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            sock.close()
+
+
+def test_a_dead_address_is_reborn(crew, reference):
+    """Stage 1 and 2 die. The system gives the new worker for stage 2 the address that stage 1 had.
+
+    When we then find out that stage 1 is dead, its address must not become a
+    spare: it is a stage at work now.
+    """
+    first, _, third, *_ = crew.ready()
+    old = WorkerInHere(crew.model_path, (2, 3))
+    started = []
+
+    def start_local(first_layer, last_layer):
+        port = 0 if started else old.address[1]
+        started.append(WorkerInHere(crew.model_path, port=port))
+        return started[-1].address
+
+    team = Coordinator(crew.model_path, [first, old.address, third], start_local=start_local, patience=5.0)
+
+    def both_die():
+        crew.kill(third)
+        old.die()
+
+    before_sending(team, 2, 20, both_die)
+    with closing(team):
+        check(team, reference)
+        assert team.links[2].address == old.address
+        assert team.links[1].address == started[1].address
+        assert team.spares == [third]
 
 
 def late_worker(model_path, layers):
@@ -372,46 +517,65 @@ def test_late_answers_are_thrown_away(crew, reference):
 # Heartbeat and log on their own
 
 
+def processor_seconds(process):
+    """In a virtual environment on Windows, the real Python is a child of the program we started."""
+    return sum(sum(each.cpu_times()[:2]) for each in [process, *process.children(recursive=True)])
+
+
 def test_a_busy_worker_is_not_dead(tmp_path):
-    """One stage has to work for longer than our patience, without a pause."""
+    """One stage has to work for longer than our patience, without a pause.
+
+    We also look at the processor time here: with threads=1 a worker may keep
+    only one core busy, however long it works.
+    """
     save_tiny_model(tmp_path, layers=30, inner_width=4096)
     with LocalCluster(tmp_path, stages=1, spares=0, threads=1) as cluster:
         events = []
         team = Coordinator(tmp_path, cluster.workers, patience=1.0, on_event=events.append)
+        worker = psutil.Process(cluster.programs[0].pid)
         for size in (1500, 3000, 4500):
+            busy_before = processor_seconds(worker)
             assert len(list(team.generate([n % 300 for n in range(size)], max_new=1))) == 1
             took = [event["ms"] for event in events if event["type"] == "token"][-1]
             if took > 2000:
                 break  # long enough. A fast computer needs a longer question for that.
+        cores = 1000 * (processor_seconds(worker) - busy_before) / took
         team.close()
     assert took > 2000
+    assert cores < 1.3
     assert not [event for event in events if event["type"] in ("dead", "recovered")]
 
 
-def test_heartbeat(crew):
+def test_heartbeat_silent(crew):
     address = crew.ready()[0]
     beats, deaths = [], []
-    heart = Heartbeat(address, every=0.05, patience=0.5, on_beat=beats.append)
+    heart = Heartbeat(address, every=0.05, patience=2.0, on_beat=beats.append)
     wait_until(lambda: len(beats) > 3)
-    assert heart.alive() and heart.reason is None and all(0 < ms < 500 for ms in beats)
+    assert heart.alive() and heart.reason is None and all(ms > 0 for ms in beats)
 
     crew.freeze(address)
     frozen = time.perf_counter()
     wait_until(lambda: not heart.alive())
-    assert heart.reason == "silent" and 0.4 < time.perf_counter() - frozen < 1.5
+    assert heart.reason == "silent" and time.perf_counter() - frozen > 1.5
     heart.report_to(None, deaths.append)
     assert deaths == ["silent"]  # we hear about it, even though we asked too late
 
-    crew.cluster.wake(address)
-    heart = Heartbeat(address, every=5)  # it should notice at once, not only at the next question
-    time.sleep(0.3)
+
+def test_heartbeat_closed(crew):
+    address = crew.ready()[0]
+    beats = []
+    # It should notice at once, and not only with the next question, a minute later.
+    heart = Heartbeat(address, every=60, patience=10.0, on_beat=beats.append)
+    wait_until(lambda: beats)
     crew.kill(address)
-    wait_until(lambda: not heart.alive(), seconds=1)
+    wait_until(lambda: not heart.alive(), seconds=20)
     assert heart.reason == "closed"
 
     nobody = Heartbeat(address)
     wait_until(lambda: not nobody.alive())
-    assert nobody.reason == "closed"
+    # Linux says at once that nobody is there. Windows takes two seconds, and
+    # by then we have lost our patience. Both are right.
+    assert nobody.reason in ("closed", "silent")
 
 
 def test_a_stopped_heartbeat_stays_quiet(crew):

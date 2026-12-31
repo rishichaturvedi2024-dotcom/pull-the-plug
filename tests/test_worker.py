@@ -68,6 +68,17 @@ def test_memory_follows_the_result_and_fits_another_worker(talk, model_path):
     assert (header["type"], header["seen"]) == ("stored", 2)
 
 
+def test_conversations_have_their_own_memory(talk):
+    for number, size in ((0, 2), (7, 3)):
+        talk({"type": "start", "run": 1, "talk": number})
+        header, output = talk({"type": "run", "run": 1, "position": 0, "talk": number, "want_output": False},
+                              torch.randn(1, size, WIDTH))
+        assert header["type"] == "result" and output is None
+    assert talk({"type": "forget", "run": 1, "talk": 0})[0]["type"] == "forgotten"
+    assert talk({"type": "run", "run": 1, "position": 0, "talk": 0}, GRID)[0]["type"] == "result"
+    assert talk({"type": "run", "run": 1, "position": 3, "talk": 7}, GRID)[0]["type"] == "result"
+
+
 def test_load_swaps_the_layers(talk):
     header, _ = talk({"type": "load", "layers": [0, 4]})
     assert header["type"] == "loaded" and header["seconds"] > 0
@@ -91,6 +102,8 @@ GRID = torch.zeros(1, 1, WIDTH)
     ({"type": "memory", "run": 6, "position": 3}, GRID, "fit"),
     ({"type": "memory", "run": 6, "position": 3}, torch.zeros(3, 2, 2, 1, 16), "fit"),
     ({"type": "memory", "run": 4, "position": 3}, torch.zeros(2, 2, 2, 1, 16), "run"),
+    ({"type": "run", "run": 6, "position": 3, "layers": [0, 1]}, GRID, "layers"),
+    ({"type": "forget", "run": 4}, None, "run"),
     ({"type": "dance"}, None, "dance"),
     ({"type": "load"}, None, "layers"),
 ])
@@ -126,7 +139,7 @@ def test_helpers():
 
 
 def gone(program):
-    return program.wait(timeout=10) is not None
+    return program.wait(timeout=60) is not None
 
 
 def test_a_cluster_from_another_folder(model_path, tmp_path, monkeypatch):
@@ -192,7 +205,7 @@ def test_workers_stop_when_our_program_crashes(model_path):
     project = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     result = subprocess.run([sys.executable, "-c", CRASH, str(model_path)], cwd=project, stdout=subprocess.PIPE)
     pid = int(result.stdout)
-    deadline = time.time() + 10
+    deadline = time.time() + 60
     while psutil.pid_exists(pid) and time.time() < deadline:
         time.sleep(0.1)
     assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE

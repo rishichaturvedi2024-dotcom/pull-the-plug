@@ -72,7 +72,10 @@ def send(sock, header, grid=None, alive=None):
 
 
 def receive(sock, alive=None):
-    """Wait for one message and return (header, grid). The grid is None if there was none."""
+    """Wait for one message and return (header, grid). The grid is None if there was none.
+
+    We add one thing to the header: "bytes", the size of the whole message.
+    """
     length = struct.unpack(">I", read_exactly(sock, 4, alive))[0]
     if length > MAX_HEADER:
         raise Closed(f"refused a header of {length} bytes")
@@ -87,6 +90,7 @@ def receive(sock, alive=None):
     except (ValueError, KeyError, TypeError) as problem:
         raise Closed(f"refused a message ({problem!r})") from problem
     body = read_exactly(sock, size, alive)
+    header["bytes"] = 4 + length + size
     return header, None if shape is None else bytes_to_grid(body, shape)
 
 

@@ -83,14 +83,17 @@ class LocalCluster:
         command += [*options, "--host", HOST, "--port", "0"]
         # If this program crashes, nobody calls close(). The workers then stop by themselves.
         command += ["--parent", str(os.getpid())]
+        settings = dict(os.environ)
         if self.threads:
             command += ["--threads", str(self.threads)]
+            settings["OMP_NUM_THREADS"] = str(self.threads)  # PyTorch reads this when it starts
         with self.lock:
             if self.closed:
                 raise RuntimeError("the cluster is closed")
             # cwd is what lets "-m plug.worker" work, whatever folder we were started from.
             program = subprocess.Popen(
-                command, cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                command, cwd=PROJECT, env=settings, text=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             )
             self.programs.append(program)
         return program

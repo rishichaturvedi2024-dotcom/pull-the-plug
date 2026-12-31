@@ -1,0 +1,45 @@
+name: measure
+
+# Started by hand. Runs the experiments of bench/run.py with the real model on
+# a clean Windows machine and a clean Linux machine, and keeps the results.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Which model to measure
+        default: Qwen/Qwen2.5-0.5B-Instruct
+      options:
+        description: Extra options for bench.run
+        default: ""
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, name: windows}
+          - {os: ubuntu-latest, name: linux}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install PyTorch without graphics card support (Linux)
+        if: runner.os == 'Linux'
+        run: pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - run: python -c "from huggingface_hub import snapshot_download as d; d('${{ inputs.model }}', local_dir='model')"
+      - run: python -m bench.run --model model --out measured/${{ matrix.name }} ${{ inputs.options }}
+      - run: python -m bench.charts measured/${{ matrix.name }} --pictures measured/${{ matrix.name }}/pictures
+        if: always()
+      - run: python -m bench.summary measured/${{ matrix.name }}
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: measured/${{ matrix.name }}

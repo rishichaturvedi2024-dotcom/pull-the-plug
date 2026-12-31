@@ -1,0 +1,239 @@
+"""The workers of one model: who runs which stage, who is spare, and what happened to them.
+
+Coordinator (one conversation) and Line (several at once) are both a Team.
+They only differ in how they send the tokens around.
+"""
+
+import threading
+import time
+import traceback
+
+from transformers import AutoTokenizer
+
+from plug.heartbeat import Link
+from plug.loader import load_config, load_ends, load_stop_tokens
+from plug.recover import Recovery
+from plug.wire import Closed
+
+
+class Team:
+    METHODS = ("restart", "replay", "spare", "follow", "auto")
+
+    def __init__(self, model_path, workers, spares, method, protect,
+                 every, patience, on_event, start_local, batch, longest_pause, diary):
+        if method not in self.METHODS:
+            raise ValueError(f"method must be one of {self.METHODS}")
+        if method in ("spare", "follow", "auto") and not 0 <= protect < len(workers):
+            raise ValueError(f"there is no stage {protect} to protect")
+        self.model_path = model_path
+        self.every, self.patience = every, patience
+        self.on_event = on_event
+        self.diary = diary
+        self.spares = [tuple(address) for address in spares]  # everybody who has no stage
+        self.reserved = set()                                 # spares that a thread is talking to
+        self.pauses = []
+        self.logs = []          # one for each conversation that is going on
+        self.links = []         # one for each stage
+        self.links_so_far = []  # these and all earlier ones, to count the traffic
+        self.tokenizer = None
+        self.lock = threading.RLock()  # several threads use the lists and numbers in here
+        self.ends = load_ends(model_path)
+        self.stop_tokens = load_stop_tokens(model_path)
+        for address in workers:
+            try:
+                self.links.append(Link(address, every, patience))
+            except Closed:
+                self.links.append(None)  # we find somebody else below
+                self.spares.append(tuple(address))
+        try:
+            self.layers = share_of_each(self.links, load_config(model_path).num_hidden_layers)
+            self.links_so_far += filter(None, self.links)
+            # Start higher than any number the workers have seen from an earlier coordinator.
+            self.run_number = 1 + max((link.run_number for link in self.links if link), default=0)
+            self.recovery = Recovery(self, method, protect, start_local, batch, longest_pause)
+            for stage, link in enumerate(self.links):
+                if link is None:
+                    self.recovery.fill(stage)
+        except Exception:
+            self._close_links()
+            raise
+        self.emit("ready", stages=[
+            {"stage": stage, "layers": link.layers, "address": link.address}
+            for stage, link in enumerate(self.links)
+        ], spares=list(self.spares), method=method, protect=protect)
+        for stage, link in enumerate(self.links):
+            self.put_to_work(stage, link)
+        self.recovery.arm()
+
+    def traffic(self):
+        """Bytes sent and received so far: for the ordinary work, and for keeping a spare warm."""
+        return {purpose: sum(link.traffic[purpose] for link in list(self.links_so_far))
+                for purpose in ("stages", "spare")}
+
+    def spare_behind(self):
+        """How many logged tokens the warm spare still has to read. None if there is no working spare."""
+        warm = self.recovery.warm
+        if not warm or not warm.working():
+            return None
+        return sum(log.length(warm.stage) - warm.seen.get(log.talk, 0) for log in list(self.logs))
+
+    def close(self):
+        self.recovery.close()
+        self._close_links()
+
+    def _close_links(self):
+        for link in filter(None, self.links):
+            link.close()
+
+    # A conversation is described by an entry: a dictionary that looks the same
+    # whether it is new or comes back from the diary after a crash.
+
+    def new_entry(self, question, ids, max_new, stop):
+        ids = list(ids)
+        if not ids or max_new < 1:
+            raise ValueError("a question needs at least one token, and so does an answer")
+        number = self.diary.begin(question, ids, max_new, stop) if self.diary else None
+        return {"number": number, "question": question, "ids": ids, "tokens": [],
+                "max_new": max_new, "stop": stop}
+
+    def is_complete(self, entry, tokens):
+        """Is this the end of the answer?"""
+        return len(tokens) == entry["max_new"] or bool(
+            entry["stop"] and tokens and tokens[-1] in self.stop_tokens)
+
+    def save(self, entry, token, text):
+        """Write a token in the diary. Do this before anybody sees it."""
+        if self.diary and text is None:
+            self.diary.write(entry["number"], token)
+        elif self.diary:
+            self.diary.write(entry["number"], token, text)
+
+    def token_ids(self, question):
+        """Turn a question into token IDs, in the form of a chat that this model knows."""
+        return self._load_tokenizer().apply_chat_template(
+            [{"role": "user", "content": question}], add_generation_prompt=True, return_dict=False,
+        )
+
+    def speller(self, entry):
+        """What turns this conversation's tokens into text. None if the question had no text either."""
+        if entry["question"] is None:
+            return None
+        speller = Speller(self._load_tokenizer())
+        for token in entry["tokens"]:
+            speller.add(token, finished=False)  # said before the crash
+        return speller
+
+    def _load_tokenizer(self):
+        if self.tokenizer is None:
+            self.tokenizer = AutoTokenizer.from_pretrained(self.model_path)
+        return self.tokenizer
+
+    def emit(self, kind, **details):
+        """Tell the listener that something happened."""
+        event = {"type": kind, "time": time.time(), **details}
+        if self.on_event:
+            with self.lock:  # one at a time, so the listener doesn't have to think about threads
+                try:
+                    self.on_event(event)
+                except Exception:
+                    traceback.print_exc()  # a bug in a dashboard must not stop the answer
+        return event
+
+    def next_run(self, at_least=0):
+        """Everything sent before this moment is now out of date."""
+        with self.lock:
+            self.run_number = max(self.run_number, at_least) + 1
+
+    # An address is in `spares` as long as it has no stage. Whoever wants to
+    # talk to a spare reserves it first, so two threads never use the same one.
+    #
+    # An address does not belong to one program for ever. When a worker dies,
+    # the system may give its port to the next program that starts. So a "dead"
+    # address in our list can suddenly work again, or be added a second time.
+
+    def reserve(self, address):
+        """Returns False if somebody else is using this spare."""
+        with self.lock:
+            free = address in self.spares and address not in self.reserved
+            if free:
+                self.reserved.add(address)
+            return free
+
+    def release(self, address):
+        """This spare did not work. Put it at the end of the list, it may come back one day."""
+        with self.lock:
+            self._remove_spare(address)
+            self.spares.append(address)
+
+    def put_to_work(self, stage, link):
+        """From now on this worker runs the stage, and we tell the world how it is doing."""
+        def on_beat(ms):
+            self.emit("beat", stage=stage, ms=ms)
+
+        def on_dead(reason):
+            self.emit("dead", stage=stage, address=link.address, reason=reason)
+
+        with self.lock:
+            self.links[stage] = link
+            self._remove_spare(link.address)
+        link.heartbeat.report_to(on_beat, on_dead)
+
+    def retire(self, link):
+        """Hang up on a stage's dead worker. It becomes the last of the spares."""
+        if link.closed:
+            return
+        link.close()
+        with self.lock:
+            reborn = any(other.address == link.address and not other.closed for other in self.links)
+            if not reborn and link.address not in self.spares:
+                self.spares.append(link.address)
+
+    def _remove_spare(self, address):
+        self.reserved.discard(address)
+        while address in self.spares:
+            self.spares.remove(address)
+
+
+class Speller:
+    """Turns tokens into text. One character can take several tokens, so sometimes we have to wait."""
+
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+        self.tokens = []
+        self.shown = ""
+
+    def add(self, token, finished):
+        """Return the text that is new since the last call, or "" while a character is incomplete."""
+        self.tokens.append(token)
+        text = self.tokenizer.decode(self.tokens, skip_special_tokens=True)
+        # Half a character is decoded as this replacement sign.
+        if text.endswith("\ufffd") and not finished:
+            return ""
+        new = text[len(self.shown):]
+        self.shown = text
+        return new
+
+
+def share_of_each(links, count):
+    """Which layers each stage has. Together they must be all layers of the model, in order.
+
+    Where a worker does not answer, the link is None. That stage gets the
+    layers that its neighbours leave over.
+    """
+    shares, first = [], 0
+    for stage, link in enumerate(links):
+        if link:
+            share = link.layers
+        elif stage + 1 == len(links):
+            share = [first, count - 1]
+        elif links[stage + 1] and links[stage + 1].layers:
+            share = [first, links[stage + 1].layers[0] - 1]
+        else:
+            raise ValueError(f"stages {stage} and {stage + 1} don't answer, so their layers are unknown")
+        if share is None or share[0] != first or share[1] < first:
+            raise ValueError(f"stage {stage} has layers {share}, but layer {first} comes next")
+        shares.append(share)
+        first = share[1] + 1
+    if first != count:
+        raise ValueError(f"the workers cover {first} layers, but the model has {count}")
+    return shares

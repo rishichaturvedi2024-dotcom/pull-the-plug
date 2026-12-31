@@ -11,25 +11,24 @@ import random
 
 import pytest
 
-from tests.conftest import before_sending, soon
+from tests.conftest import Accident, before_sending
 from tests.tiny_model import QUESTION
 
 CASES = int(os.environ.get("KILLS", "30"))
 MAX_NEW = 40
-METHODS = ["restart", "replay", "spare"]
-EXTRAS = ["nothing else", "straight after", "during recovery"]
+METHODS = ["restart", "replay", "spare", "follow", "auto"]
 
 
 def describe(number):
     """Everything about one case, decided by its number."""
     dice = random.Random(number)
     return {
-        "method": METHODS[number % 3],  # taking turns, so each gets a third
+        "method": METHODS[number % 5],  # taking turns, so each gets a fifth
         "stage": dice.randrange(3),
         # One case in five hits while the question itself is being read.
         "token": 0 if dice.random() < 0.2 else dice.randrange(1, MAX_NEW - 5),
         "how": "freeze" if dice.random() < 0.25 else "kill",
-        "extra": dice.choice(EXTRAS),
+        "extra": dice.choice(Accident.EXTRAS),
     }
 
 
@@ -41,34 +40,12 @@ def name(number):
 @pytest.mark.parametrize("number", range(CASES), ids=name)
 def test_kill(make_team, crew, reference, number):
     case = describe(number)
-    dice = random.Random(1000 + number)
-    hit = getattr(crew, case["how"])
-    recoveries = []
-
-    def hit_again(event):
-        """The second death. The first one has already happened when this is called."""
-        if event["type"] == "recovered":
-            recoveries.append(event)
-            if len(recoveries) == 1 and case["extra"] == "straight after":
-                soon(lambda: crew.kill(event["address"]), dice=dice)
-        if event["type"] == "dead" and not recoveries and case["extra"] == "during recovery":
-            # Either the worker that is about to help us, or one that still did its job.
-            helper = team.spares[0]
-            bystander = team.links[(event["stage"] + 1) % 3].address
-            soon(lambda: crew.kill(dice.choice([helper, bystander])), dice=dice)
-
-    def start_local(first, last):
-        """Hand out a program that already runs. Starting a real one here would take seconds."""
-        address = next(address for address in crew.living() if address not in used)
-        used.add(address)
-        return address
-
-    team = make_team(method=case["method"], on_event=hit_again, start_local=start_local)
-    used = {link.address for link in team.links} | set(team.spares)
-    victim = team.links[case["stage"]].address
-    # The timer starts when the first stage is about to get this token, and
-    # fires while any of the three is working on it, or on the next one.
-    before_sending(team, 0, case["token"], lambda: soon(lambda: hit(victim), dice=dice))
+    accident = Accident(crew, case, random.Random(1000 + number))
+    team = make_team(method=case["method"], on_event=accident.listen, start_local=accident.start_local,
+                     patience=1.0, longest_pause=0)  # so `auto` starts to follow at once
+    accident.team = team
+    # It happens while any of the three stages is working on this token, or on the next one.
+    before_sending(team, 0, case["token"], accident.happen)
 
     assert list(team.generate(QUESTION, MAX_NEW)) == reference[0][:MAX_NEW]
-    assert recoveries, "nobody died, so this case tested nothing"
+    assert accident.recoveries, "nobody died, so this case tested nothing"
