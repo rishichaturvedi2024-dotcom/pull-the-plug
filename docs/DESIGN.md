@@ -1,0 +1,246 @@
+# Design
+
+This is the agreement every file in the project follows. If code and this page disagree, one of them is a bug.
+
+## Goal
+
+Run one language model across several programs or laptops. When one dies in the middle of an answer, carry on and produce **exactly the same words** as if nothing had happened.
+
+Accepted when:
+
+1. The split model writes the same tokens as the library's own `generate` with the top score always chosen.
+2. 100 out of 100 automatic kills at random moments give identical tokens. This includes kills during the question, a second kill straight after the first, and a kill during a recovery.
+3. The same holds with several conversations running at once: one death, and every conversation still gets its own right words.
+4. A frozen or disconnected worker (silent, but its connection still open) is noticed and replaced.
+5. A busy worker is not mistaken for a dead one.
+6. Every number in the README comes from a file in `bench/results/`.
+
+Left out on purpose: the coordinator dying, strangers on the internet (there is no password, so use your own network only), graphics cards, training.
+
+## Words we use
+
+| Word | Meaning |
+|---|---|
+| token | a piece of text, stored as an ID number |
+| grid | a tensor of shape `[1, tokens, 896]`, one vector per token |
+| shard | some of the model's layers, plus their memory |
+| memory | the KV cache: keys and values saved for every token already read |
+| stage | a position in the line of workers: stage 0 has the first layers |
+| run | a number that goes up by one after every recovery |
+| log | everything needed to rebuild a stage: all tokens, and every grid sent to each stage |
+
+## Files and what each one does
+
+| File | Job | Needs |
+|---|---|---|
+| `plug/loader.py` | read only the needed layers from the model file | |
+| `plug/shard.py` | run some layers and keep their memory | loader |
+| `plug/wire.py` | send and receive a message with a grid in it | |
+| `plug/worker.py` | one worker program: owns a shard, answers messages | shard, wire |
+| `plug/heartbeat.py` | keep asking a worker "are you there?" | wire |
+| `plug/log.py` | remember tokens and grids | |
+| `plug/recover.py` | find a replacement and rebuild its memory | wire, log, spare |
+| `plug/spare.py` | keep a spare worker nearly up to date | wire, log |
+| `plug/coordinator.py` | run the conversation and pick each token | all of the above |
+| `plug/line.py` | several conversations at once, like an assembly line | all of the above |
+| `plug/local.py` | start, kill, freeze and wake workers on one laptop | worker |
+| `plug/demo.py` | the command-line demo | coordinator, local |
+| `plug/choose.py` | predict the pause and pick a recovery method | |
+| `bench/badwifi.py` | sits in the middle and makes the network bad | |
+| `bench/run.py`, `bench/charts.py` | experiments, results, charts | coordinator, local, badwifi, choose |
+| `web/server.py`, `web/index.html` | the live dashboard | coordinator, local |
+
+## Messages (`plug/wire.py`)
+
+One message is:
+
+1. 4 bytes, big-endian: how long the header is
+2. the header, as JSON in UTF-8
+3. the grid's raw numbers, if there is one: little-endian float32
+
+The header always holds `type`, `shape` (or null) and `size` (bytes in the body, 0 if none). A header over 64 KB or a body over 512 MB is refused. We never use `pickle`, because opening a pickle from someone else can run their code.
+
+```python
+class Closed(ConnectionError)      # the other side is gone
+def send(sock, header: dict, grid=None, alive=None) -> int          # bytes sent
+def receive(sock, alive=None) -> tuple[dict, torch.Tensor | None]
+def connect(address: tuple[str, int], timeout=3.0) -> socket.socket # sets TCP_NODELAY
+```
+
+`alive` is a function that returns False once a worker has been declared dead. Sockets use a short timeout (0.1 s) and check `alive()` between tries, raising `Closed` when it turns False. This is how a program that is waiting for a silent worker gets unstuck, and it works the same on Windows and Linux.
+
+## Worker (`plug/worker.py`)
+
+```
+python -m plug.worker --model model --layers 8-15 --port 9102 [--host 127.0.0.1] [--threads N]
+python -m plug.worker --model model --idle --port 9104        # a spare that holds no layers yet
+```
+
+It prints `ready PORT` when it can accept connections (`--port 0` picks a free port). Layer ranges on the command line include both ends: `8-15` is eight layers. Each connection is handled in its own thread, so a heartbeat is answered while the layers are busy.
+
+| Coordinator sends | Worker answers |
+|---|---|
+| `hello` | `ready` with `layers` (`[first, last]` or null), `seen`, `run` |
+| `load`, `layers: [first, last]` | `loaded`, `seconds` |
+| `start`, `run` | `started` (memory is emptied, `run` is stored) |
+| `run`, `run`, `position`, `want_memory`, `want_output` (true if missing) + grid | `result`, `run`, `position`, `seconds` + grid (no grid if `want_output` is false); then, if `want_memory`, a second message `memory`, `run`, `position` + grid |
+| `memory`, `run`, `position` + grid | `stored`, `seen` |
+| `ping`, `n` | `pong`, `n` |
+
+`start`, `run` and `memory` also carry `layers`. A worker refuses them if it holds other layers, because a slow worker may still carry out an old `load` after it was given another job.
+
+They may carry `talk` as well, the number of the conversation (0 if missing). A shard keeps a separate memory for every conversation. `forget`, `talk` drops one and is answered with `forgotten`.
+
+`position` is how many tokens the shard should already have seen in that conversation. If it doesn't match, or `run` is older than the worker's, or the grid has the wrong shape, the worker answers `error` with a `reason` and changes nothing. A bad message must never crash a worker.
+
+A `memory` grid has shape `[layers, 2, heads, new_tokens, head_size]`, where index 0 of the second axis is keys and 1 is values.
+
+## Shard (`plug/shard.py`)
+
+```python
+class Shard:
+    def __init__(self, model_path, first, last)       # both ends included
+    seen: int                                         # tokens in memory
+    def run(self, grid) -> grid                       # reads new tokens, extends memory
+    def reset(self)
+    def memory_since(self, position) -> grid          # the shape above
+    def add_memory(self, grid)
+```
+
+`plug/loader.py` offers `load_config(path)`, `load_layers(path, first, last)` and `load_ends(path)`. The last one returns an object with `embed(ids) -> grid` and `scores(grid) -> 1-D tensor for the last token`. Weights become float32.
+
+## Noticing a death (`plug/heartbeat.py`)
+
+```python
+class Heartbeat:
+    def __init__(self, address, every=0.2, patience=1.0, on_beat=None)
+    alive() -> bool
+    reason: None | "closed" | "silent"
+    stop()
+```
+
+It uses its own connection and its own thread. A closed connection means dead at once. No answer for `patience` seconds means dead.
+
+## Log (`plug/log.py`)
+
+```python
+class Log:
+    def __init__(self, stages)
+    tokens: list[int]
+    def add(self, stage, grid)              # call BEFORE sending the grid
+    def since(self, stage, position) -> grid  # everything sent to a stage from a position on
+    def length(self, stage) -> int            # tokens logged for a stage
+    def bytes(self) -> int
+    def clear(self)
+```
+
+## Recovery (`plug/recover.py`)
+
+There is one idea: **a replacement whose memory ends at token k needs the log from token k on.**
+
+| Method | Replacement starts with | Who re-reads |
+|---|---|---|
+| `restart` | nothing | every stage re-reads the whole conversation |
+| `replay` | nothing | only the replacement re-reads its log |
+| `spare` | almost everything: it has been receiving the protected stage's new memory after each token | the replacement reads only the few tokens it is missing |
+| `follow` | almost everything: it has been reading the protected stage's log itself, a batch of tokens at a time | the replacement reads only the tokens since its last batch |
+
+`follow` is this project's own answer to a trade-off. `replay` costs nothing until a death, but the pause grows with the conversation. `spare` keeps the pause short, but moves a stage's new memory twice for every token: from the worker to us, and from us to the spare. `follow` sends the spare only what we already have in the log, once, in batches of `batch` tokens (16 unless told otherwise). Reading 16 tokens in one go costs the spare much less work than reading them one at a time. Databases do the same with their standby copies and call it log shipping.
+
+Finding a replacement, in order:
+
+1. for `spare`, the warm spare that protects this stage
+2. any address in the spares list that answers (it is told to `load` the layers)
+3. start a new local worker program
+
+The log is replayed in one go. This is about seven times faster than repeating the original small steps, but the rounding differs slightly, so scores can move by a few hundred-thousandths. The top two scores are nearly always much further apart than that, so the words stay the same. The tests check this instead of assuming it.
+
+If the replacement dies too, try the next one. A dead worker's address goes to the end of the spares list, because it may come back. After each recovery `run` goes up by one, and anything carrying an older number is thrown away.
+
+## Coordinator (`plug/coordinator.py`)
+
+```python
+class Coordinator:
+    def __init__(self, model_path, workers, spares=(), method="replay", protect=1,
+                 every=0.2, patience=1.0, on_event=None, start_local=None)
+    def generate(self, ids: list[int], max_new=64, stop=True)   # yields token IDs
+    def ask(self, question: str, max_new=128)                   # yields pieces of text
+    pauses: list[dict]
+    last_scores: torch.Tensor
+    def close(self)
+```
+
+- `workers` and `spares` are lists of `(host, port)`. Workers are given in layer order, and the coordinator checks that their layers join up and cover the model.
+- `start_local` is a function `(first, last) -> (host, port)` used when no spare answers.
+- `spares` is a public list. Another part of the program (the dashboard) may append an address to it while the coordinator runs.
+- The top score always wins, so the same question always gives the same answer. The library's own `generate` applies this model's `repetition_penalty` of 1.1 unless told not to, so every comparison passes `do_sample=False, repetition_penalty=1.0`.
+- `method` is `restart`, `replay`, `spare` or `follow`; `batch=16` is used by `follow`.
+- `traffic()` returns the bytes sent and received so far as `{"stages": n, "spare": n}`: the ordinary work, and what keeping a spare ready costs on top (this includes the memory a worker sends us for the spare).
+- `ask` uses the model's chat template and only yields whole characters (some characters are split over several tokens).
+
+### Events
+
+`on_event` is called with a dictionary. Every event has `type` and `time` (seconds, `time.time()`).
+
+| `type` | Other keys |
+|---|---|
+| `ready` | `stages: [{stage, layers, address}]`, `spares: [address]`, `method`, `protect` |
+| `question` | `text`, `tokens` |
+| `token` | `n`, `id`, `text` (null when `generate` is used directly), `ms` |
+| `beat` | `stage`, `ms` |
+| `dead` | `stage`, `address`, `reason` (`closed` or `silent`) |
+| `recovered` | `stage`, `address`, `method`, `run`, `replayed` (tokens), `seconds: {notice, find, replay, total}` |
+| `done` | `tokens`, `seconds` |
+| `error` | `text` |
+
+`dead` is sent as soon as the heartbeat notices, even if that stage isn't needed yet. `pauses` keeps the `recovered` events. `notice` is the time from the last useful progress to the moment the death was noticed.
+
+### Extra events from `web/server.py`
+
+`loading`, `free`, `switching`, `pulled`, `compared` and `spare`. They are for the page only. `beat` is not passed on, because there are too many.
+
+## Several conversations at once (`plug/line.py`)
+
+With one conversation, only one worker is busy at any moment and the others wait. `Line` works like an assembly line: while worker 3 has conversation A, worker 2 can have B and worker 1 can have C.
+
+```python
+class Line:
+    def __init__(self, model_path, workers, spares=(), method="follow", protect=1, batch=16,
+                 every=0.2, patience=1.0, on_event=None, start_local=None)
+    def generate_many(self, questions: list[list[int]], max_new=64, stop=True) -> list[list[int]]
+    def ask_many(self, questions: list[str], max_new=128)   # yields (which question, piece of text)
+    pauses: list[dict]
+    def traffic(self) -> dict
+    def close(self)
+```
+
+- One thread per stage, and one queue in front of each. A stage's thread takes a job, sends it to its worker, waits for the result and puts it in the next stage's queue. After the last stage, the next token is picked and goes back to the first queue.
+- So each connection is used by one thread only, and there is nothing to lock around it.
+- When a worker dies, its own stage's thread recovers it, for **every** conversation. The other stages carry on with whatever is in their queues.
+- Methods are `replay` and `follow`. Each conversation has its own log.
+- Its events are the coordinator's, with an extra key `talk` on `question`, `token` and `done`.
+- The words of every conversation must be exactly what it would have got alone.
+
+## Local cluster (`plug/local.py`)
+
+```python
+class LocalCluster:                                  # a context manager
+    def __init__(self, model_path, stages=3, spares=1, threads=None)
+    workers, spares: list[(host, port)]
+    def start_worker(self, first, last) -> (host, port)   # fits Coordinator.start_local
+    def start_spare(self) -> (host, port)                 # an idle worker, for the next death
+    def kill(self, address)      # gone at once, connection closes
+    def freeze(self, address)    # silent, connection stays open
+    def wake(self, address)
+```
+
+In a Windows virtual environment `python.exe` is only a small launcher that starts the real Python as a child, so kill, freeze and wake act on the program and all its children.
+
+Layers are shared out as evenly as possible. It must work on Windows and Linux, and never leave programs running after it closes.
+
+## House rules
+
+- Written so a second-year student can read it: short functions, plain names, comments that say why.
+- Only PyTorch, Transformers, safetensors, numpy, psutil, FastAPI, uvicorn, websockets, matplotlib and pytest.
+- `torch==2.16.0`, `transformers==5.27.1`. In this version a decoder layer takes `cache=`, not `past_key_values=`.
+- Windows is the main target. No `SIGKILL`, no `fork`, no Unix-only paths. Printing model text must not crash a Windows console.

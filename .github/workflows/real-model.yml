@@ -1,0 +1,30 @@
+name: real model
+
+# Started by hand. Downloads the real model (1 GB) and kills a worker
+# in the middle of an answer, on Windows and Linux.
+on:
+  workflow_dispatch:
+
+jobs:
+  demo:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install PyTorch without graphics card support (Linux)
+        if: runner.os == 'Linux'
+        run: pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - run: python -c "from huggingface_hub import snapshot_download as d; d('Qwen/Qwen2.5-0.5B-Instruct', local_dir='model')"
+      - run: python -m plug.demo --method replay
+      - run: python -m plug.demo --method spare --kill 1 --after 30
+      - run: python -m plug.demo --method restart --kill 2
+      - run: python -m plug.demo --freeze --kill 0

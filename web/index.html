@@ -1,0 +1,1043 @@
+<!doctype html>
+<!--
+  The live page of Pull the Plug.
+
+  One language model is split over a few programs ("workers"). Each worker is drawn
+  as a wall socket with a plug in it, wired to the answer. Pull a plug while the answer
+  is being written: the text stops, the spare is switched on, and the text goes on.
+
+  The file has three parts:
+    1. CSS         how things look
+    2. HTML        what is on the page
+    3. JavaScript  listens to web/server.py and draws what it hears
+
+  The server sends every event the moment it happens. The JavaScript keeps a "picture" of
+  how things stand, changes it a little with every event, and draws it again.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pull the Plug</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 4h3v7H9zM20 4h3v7h-3zM5 11h22v7q0 7-8 7v5h-6v-5q-8 0-8-7z' fill='%23142a21'/%3E%3C/svg%3E">
+
+<!-- ============================== 1. CSS ============================== -->
+<style>
+/* The typeface is Anek Latin by Ek Type, Mumbai (SIL Open Font License, see
+   fonts/LICENSE.txt). The files sit next to this page, so it works with no internet. */
+@font-face {
+  font-family: "Anek Latin";
+  src: url("/fonts/anek-latin.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Anek Latin";
+  src: url("/fonts/anek-latin-ext.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+1D00-1DBF, U+1E00-1E9F, U+20A0-20C0, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* The colours of a painted wall: white above, green oil paint below, white switch
+   plates, dark cables. Orange means one thing only: a spare, or whoever took over. */
+:root {
+  --wall: #fbfdfc;
+  --paint: #a5d6bd;
+  --plate: #ffffff;
+  --ink: #142a21;
+  --ink-soft: #47594f;       /* smaller text on the white wall */
+  --ink-on-paint: #24443a;   /* smaller text on the green paint */
+  --button: #0c4a38;
+  --button-hover: #13664e;
+  --spare: #ff7a1a;
+  --brass: #d9a93d;
+
+  --cable: 7px;              /* how thick a cable is */
+  --gutter: 36px;            /* room on the left of the answer for its cable */
+  --sockets-height: 288px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--wall);
+  color: var(--ink);
+  font: 400 1rem/1.5 "Anek Latin", system-ui, sans-serif;
+  accent-color: var(--button);
+}
+h1, h2, p, ul { margin: 0; padding: 0; }
+::selection { background: var(--paint); }
+
+/* The keyboard focus is always visible, on the wall and on the paint. */
+:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.only-for-screen-readers {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Layout: what you control on the left, what happens on the right ---- */
+
+main {
+  display: grid;
+  grid-template-columns: minmax(28px, 1fr) 304px 56px minmax(0, 900px) minmax(28px, 1fr);
+  grid-template-rows: 1fr auto var(--sockets-height);
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+.ask     { grid-area: 1 / 2 / 3 / 3; padding: 32px 0 8px; }
+.answer  { grid-area: 1 / 4; padding: 32px 0 0 var(--gutter); }
+.story   { grid-area: 2 / 4; padding: 20px 0 24px var(--gutter); }
+.method  { grid-area: 3 / 2; padding: 24px 0 0; }
+.sockets { grid-area: 3 / 4; }
+
+/* The painted lower half of the wall, from edge to edge. */
+main::after {
+  content: "";
+  grid-area: 3 / 1 / 4 / -1;
+  background: var(--paint);
+}
+
+/* The sockets stay in view at the bottom while a long answer scrolls. */
+.method, .sockets, main::after { position: sticky; bottom: 0; }
+.method, .sockets { z-index: 2; }
+main::after { z-index: 1; }
+.story {
+  position: sticky;
+  bottom: var(--sockets-height);
+  z-index: 1;
+  background: var(--wall);
+}
+.answer { display: flex; flex-direction: column; }
+
+/* ---- Asking ---- */
+
+h1 { font-size: 2rem; font-weight: 700; line-height: 1.1; letter-spacing: -0.01em; }
+.what-is-this { margin-top: 10px; color: var(--ink-soft); font-size: 1.0625rem; }
+
+form { margin-top: 28px; }
+label[for="question"] { display: block; margin-bottom: 6px; font-weight: 600; }
+.box { display: grid; gap: 10px; }
+input[type="text"] {
+  width: 100%;
+  height: 48px;
+  padding: 0 12px;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  background: var(--plate);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1.0625rem;
+}
+input::placeholder { color: var(--ink-soft); opacity: 1; }
+
+.button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 2px solid var(--button);
+  border-radius: 8px;
+  background: var(--button);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.button:hover { background: var(--button-hover); border-color: var(--button-hover); }
+.button:active { background: var(--ink); border-color: var(--ink); }
+
+/* aria-disabled and not "disabled": the button stays reachable, and pressing it makes
+   the server explain why it cannot be used right now. */
+.button[aria-disabled="true"] {
+  border-color: currentColor;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: default;
+}
+
+.examples { margin-top: 20px; }
+.examples p { color: var(--ink-soft); }
+.example {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--button);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.example:hover { text-decoration-thickness: 2px; }
+.example[aria-disabled="true"] { color: var(--ink-soft); text-decoration: none; cursor: default; }
+
+.notice:empty { display: none; }
+.notice { margin-top: 10px; font-weight: 600; }
+
+/* ---- The answer ---- */
+
+.asked { min-height: 28px; font-size: 1.1875rem; font-weight: 600; color: var(--ink-soft); }
+.words { position: relative; flex: 1; margin-top: 8px; }
+.words p {
+  max-width: 32em;
+  font-size: 1.75rem;
+  line-height: 1.45;
+  white-space: pre-wrap;         /* keep the line breaks the model writes */
+  overflow-wrap: anywhere;
+}
+.welcome { color: var(--ink-soft); }
+
+/* The place where the next word will appear. */
+.caret {
+  display: inline-block;
+  width: 3px;
+  height: 1.1em;
+  margin-left: 2px;
+  background: var(--ink);
+  vertical-align: -0.18em;
+  visibility: hidden;
+}
+.busy .caret { visibility: visible; }
+
+/* The mark where a plug was pulled. It has no width of its own, so the text runs
+   straight through it as if nothing had happened. */
+.mark { position: relative; }
+.mark svg {
+  position: absolute;
+  left: -9px;
+  top: -0.42em;
+  width: 18px;
+  height: 1.75em;
+  overflow: visible;
+}
+
+/* The cable that brings the words to the answer. */
+.trunk {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 32px;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.answer .trunk { left: calc(-1 * var(--gutter)); overflow: hidden; }
+.story .trunk { height: calc(100% - 16px); }    /* the last bit is a curve, see rail() */
+
+/* ---- The story: what just happened, in words ---- */
+
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 44px;
+          font-size: 1.1875rem; font-weight: 600; }
+.pull-row { display: grid; grid-template-columns: 22px 5.2em 1fr; align-items: baseline;
+            gap: 0 10px; margin-top: 4px; }
+.pull-row svg { width: 18px; height: 30px; align-self: start; overflow: visible; }
+.time { font-size: 1.75rem; font-weight: 700; line-height: 1.2; white-space: nowrap;
+        font-variant-numeric: tabular-nums; }
+.pull-row p { font-size: 1.0625rem; }
+.pull-row small { display: block; color: var(--ink-soft); font-size: 0.9375rem; }
+
+.lost { display: none; }
+.page-is-lost .lost {
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 12px 28px;
+  background: var(--ink);
+  color: #fff;
+  font-weight: 600;
+}
+.page-is-lost main { opacity: 0.5; }     /* what you see may be out of date */
+
+/* ---- The sockets ---- */
+
+.sockets { position: sticky; padding: 30px 0 0 var(--gutter); }
+.sockets ul { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+              grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); list-style: none; }
+.socket { width: min(140px, 100% - 14px); }
+.plate { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit;
+         font: inherit; cursor: pointer; }
+.plate svg { display: block; width: 100%; overflow: visible; }
+.plate .button { display: grid; place-items: center; min-height: 44px; margin-top: 20px; padding: 0; }
+.plate:hover .button { background: var(--button-hover); border-color: var(--button-hover); }
+.plate[aria-disabled="true"] { cursor: default; }
+.plate[aria-disabled="true"] .button {
+  border-color: var(--ink-on-paint);
+  background: transparent;
+  color: var(--ink-on-paint);
+}
+.plate.nothing-to-pull .button { visibility: hidden; }
+
+.who { margin-top: 10px; line-height: 1.3; white-space: nowrap; }
+.who b { display: block; font-size: 1.1875rem; font-weight: 700; }
+.who span { color: var(--ink-on-paint); font-size: 0.9375rem; }
+
+/* The plate, the holes and the switch. */
+.cover   { fill: var(--plate); stroke: var(--ink); stroke-width: 2; }
+.face    { fill: #e9f1ed; stroke: var(--ink); stroke-width: 1.5; }
+.hole    { fill: var(--ink); }
+.rocker  { fill: var(--plate); stroke: var(--ink); stroke-width: 1.5; }
+.pressed { fill: #c3d3ca; transition: transform 150ms ease-out; }
+.lamp    { fill: var(--plate); stroke: var(--ink); stroke-width: 1.5; }
+.switched-on .pressed { transform: translateY(21px); }
+.switched-on .lamp { fill: #128a5b; }
+
+/* Cables and plugs are drawn on top of the plates by drawCables(). */
+.cables { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
+          pointer-events: none; }
+.cable { fill: none; stroke: var(--ink); stroke-width: var(--cable); stroke-linecap: round; }
+.core  { fill: none; stroke: none; stroke-width: 3.5; stroke-linecap: round; }
+.body  { fill: var(--ink); stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; }
+.grip  { fill: none; stroke: #6f8a7e; stroke-width: 2; stroke-linecap: round; }
+.pin   { fill: var(--brass); stroke: var(--ink); stroke-width: 1.5; }
+.from-spare .core { stroke: var(--spare); }
+.from-spare .body { fill: var(--spare); }
+.from-spare .grip { stroke: var(--ink); }
+
+/* Small dots that run along the cables while words are coming out. */
+.flow { fill: none; stroke: none; stroke-width: 3; stroke-linecap: round;
+        stroke-dasharray: 0.1 16; }
+.writing .live .flow { stroke: #fff; animation: flow 600ms steps(6) infinite; }
+/* steps(6) redraws ten times a second, not sixty: the processor is busy with the model. */
+@keyframes flow { to { stroke-dashoffset: -16.1; } }
+
+/* ---- What happens when a plug is pulled ---- */
+
+.method h2 { margin-bottom: 4px; font-size: 1.1875rem; font-weight: 700; line-height: 1.3; }
+.choice { display: grid; grid-template-columns: 20px 1fr; gap: 0 10px; padding: 4px 0; cursor: pointer; }
+.choice input { width: 18px; height: 18px; margin: 3px 0 0; }
+.choice b { font-weight: 700; }
+.choice span span { display: block; color: var(--ink-on-paint); font-size: 0.9375rem; line-height: 1.35; }
+
+/* ---- Phones: one column, and four small sockets that stay at the bottom ---- */
+
+@media (max-width: 900px) {
+  :root { --gutter: 30px; --cable: 5px; --sockets-height: 180px; }
+  main { display: block; padding: 0; }
+  main::after { display: none; }
+  .ask, .answer, .story, .method { margin: 0 16px; }
+  .ask { padding: 16px 0 0; }
+  h1 { font-size: 1.625rem; }
+  .what-is-this { margin-top: 4px; font-size: 1rem; }
+  form { margin-top: 14px; }
+  .box { grid-template-columns: 1fr auto; }
+  .examples { margin-top: 10px; }
+  .started .what-is-this, .started .examples { display: none; }
+  .answer { padding-top: 20px; }
+  /* Fill the screen from the first word on. Otherwise the buttons would move down with
+     every new line, just when somebody wants to press one. */
+  .started .answer { min-height: calc(100dvh - 460px); }
+  .started .story { min-height: 134px; }
+  .words p { font-size: 1.25rem; }
+  .asked { font-size: 1.0625rem; min-height: 0; }
+  /* No room to keep the story in place too, so it follows the last word instead. */
+  .story { position: relative; bottom: auto; padding: 12px 0 14px var(--gutter); }
+  .status { font-size: 1.0625rem; min-height: 28px; line-height: 1.35; }
+  .pull-row { grid-template-columns: 18px 1fr; margin-top: 8px; }
+  .pull-row p { grid-column: 1 / -1; font-size: 1rem; line-height: 1.35; }
+  .time { font-size: 1.5rem; }
+  .sockets { height: var(--sockets-height); padding: 20px 2px 0 38px; background: var(--paint); }
+  .socket { width: min(90px, 100% - 14px); }
+  .plate .button { margin-top: 8px; font-size: 0.8125rem; line-height: 1.1; }
+  .who { margin-top: 5px; }
+  .who b { font-size: 0.9375rem; }
+  .who span { display: block; font-size: 0.8125rem; line-height: 1.2; }
+  .method { position: static; margin: 0; padding: 16px 16px 28px; background: var(--paint); }
+}
+
+/* On a very low screen there is no room to keep anything in place. */
+@media (max-height: 560px) {
+  .method, .sockets, .story, main::after { position: relative; bottom: auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+
+<!-- ============================== 2. HTML ============================== -->
+<body>
+
+<p class="lost" role="alert" id="lost"></p>
+
+<main>
+  <section class="ask" aria-label="Ask a question">
+    <h1>Pull the Plug</h1>
+    <p class="what-is-this" id="what-is-this">One language model, split over a few programs.
+      Unplug one while it writes, and it still finishes the sentence.</p>
+
+    <form id="form">
+      <label for="question">Your question</label>
+      <div class="box">
+        <input type="text" id="question" maxlength="500" autocomplete="off" enterkeyhint="send">
+        <button class="button" id="ask">Ask</button>
+      </div>
+      <p class="notice" id="ask-notice" role="status"></p>
+    </form>
+
+    <div class="examples">
+      <p>Or try one of these:</p>
+      <button class="example" type="button">Why is the sky blue?</button>
+      <button class="example" type="button">How does a ceiling fan cool a room?</button>
+      <button class="example" type="button">Why do we need sleep?</button>
+    </div>
+  </section>
+
+  <section class="answer" aria-label="Answer">
+    <h2 class="asked" id="asked"></h2>
+    <div class="words">
+      <svg class="trunk live" aria-hidden="true">
+        <path class="cable" d="M3.5 2000 V34 Q3.5 20 17.5 20 H19"/>
+        <path class="flow" d="M3.5 2000 V34 Q3.5 20 17.5 20 H19"/>
+      </svg>
+      <p id="words"></p>
+    </div>
+  </section>
+
+  <section class="story" id="story" aria-label="What is happening">
+    <svg class="trunk live" aria-hidden="true">
+      <line class="cable" x1="3.5" y1="100%" x2="3.5" y2="0"/>
+      <line class="flow" x1="3.5" y1="100%" x2="3.5" y2="0"/>
+    </svg>
+    <p class="status"><span id="status"></span>
+      <button class="button" type="button" id="again" hidden>Ask it again</button></p>
+    <div id="pulls"></div>
+    <p class="notice" id="pull-notice" role="status"></p>
+  </section>
+
+  <section class="sockets" id="sockets" aria-label="The programs that run the model">
+    <ul id="socket-list"></ul>
+    <svg class="cables" id="cables" aria-hidden="true"></svg>
+  </section>
+
+  <section class="method" id="method" role="radiogroup" aria-labelledby="method-title">
+    <h2 id="method-title">When a plug is pulled</h2>
+    <label class="choice"><input type="radio" name="method" value="replay">
+      <span><b>Replay</b><span>The replacement re-reads what the dead worker had read.</span></span></label>
+    <label class="choice"><input type="radio" name="method" value="spare">
+      <span><b>Warm spare</b><span id="spare-explained"></span></span></label>
+    <label class="choice"><input type="radio" name="method" value="restart">
+      <span><b>Restart</b><span>Every worker re-reads everything. The slow way, for comparison.</span></span></label>
+  </section>
+</main>
+
+<!-- Deaths and recoveries are read out here, for people who cannot see the plugs. -->
+<p class="only-for-screen-readers" id="announcer" aria-live="assertive"></p>
+
+<!-- One wall socket. drawSockets() makes a copy of this for every worker. -->
+<template id="socket-template">
+  <li class="socket">
+    <button class="plate" type="button">
+      <svg viewBox="0 0 140 96" aria-hidden="true">
+        <rect class="cover" x="1" y="1" width="138" height="94" rx="9"/>
+        <circle class="face" cx="50" cy="48" r="37"/>
+        <!-- Three round pins, type D: the big one on top is the earth. -->
+        <circle class="hole" cx="50" cy="29" r="6.5"/>
+        <circle class="hole" cx="36" cy="56" r="5"/>
+        <circle class="hole" cx="64" cy="56" r="5"/>
+        <circle class="lamp" cx="114" cy="14" r="4"/>
+        <rect class="rocker" x="101" y="26" width="26" height="46" rx="4"/>
+        <rect class="pressed" x="104" y="29" width="20" height="19" rx="2"/>
+      </svg>
+      <span class="button">Pull the plug</span>
+    </button>
+    <p class="who"><b></b><span></span></p>
+  </li>
+</template>
+
+<!-- The small plug that marks a place in the answer. -->
+<template id="mark-template">
+  <svg viewBox="0 0 18 46" aria-hidden="true">
+    <path d="M9 14 V45" fill="none" stroke="#142a21" stroke-width="1.5"/>
+    <path d="M5.5 1 V5 M12.5 1 V5" fill="none" stroke="#142a21" stroke-width="2"/>
+    <path d="M2 5 H16 V8 Q16 14 9 14 Q2 14 2 8 Z" fill="#ff7a1a" stroke="#142a21" stroke-width="1.5"/>
+  </svg>
+</template>
+
+<!-- =========================== 3. JavaScript =========================== -->
+<script>
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const copyOf = (template) => byId(template).content.firstElementChild.cloneNode(true);
+const NUMBERS = ["no", "one", "two", "three", "four", "five", "six"];
+const lessMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+let picture = null;     // how things stand right now, see "The picture"
+let serverTime = 0;     // the server's clock when it last spoke, in seconds
+let arrived = 0;        // our own clock at that moment, in milliseconds
+let following = true;   // keep the newest word in view, until the reader scrolls away
+
+// ---------------------------------------------------- Listening to the server
+
+function connect() {
+  const line = new WebSocket(`ws://${location.host}/live`);
+  let catchingUp = true;        // the first message holds everything that happened before
+
+  line.onmessage = (message) => {
+    const news = JSON.parse(message.data);
+    serverTime = news.now;
+    arrived = performance.now();
+    for (const event of news.events) {
+      changes[event.type]?.(event);
+      if (!catchingUp) react(event);
+    }
+    catchingUp = false;
+    document.body.classList.remove("page-is-lost");
+    byId("lost").textContent = "";
+    draw();
+  };
+
+  line.onclose = () => {
+    document.body.classList.add("page-is-lost");
+    document.body.classList.remove("writing");
+    byId("lost").textContent = "This page has lost the program behind it. Check that it is still " +
+      "running in the terminal. The page keeps trying to reach it.";
+    setTimeout(connect, 2000);
+  };
+}
+
+// --------------------------------------------------------------- The picture
+
+// One wall socket. A spare has no stage. state is "starting", "on" (working),
+// "off" (a spare that waits) or "dead".
+const makeSocket = (state, stage = null, address = null, layers = null) =>
+  ({ state, stage, address, layers, tookOver: false });
+
+// Every event changes the picture a little. Most events come from the coordinator and are
+// listed in docs/DESIGN.md. web/server.py adds loading, switching, free, pulled, compared
+// and spare.
+const changes = {
+  loading(event) {
+    picture = {
+      phase: "loading",         // loading, ready, reading, writing, stopped, finished, failed, broken
+      since: event.time,        // when the present wait began
+      free: false,              // may a question be asked?
+      switching: false,         // is the method being changed?
+      canPull: event.can_pull, longest: event.longest,
+      method: "replay", protect: 1,
+      sockets: [
+        ...Array.from({ length: event.workers }, (_, stage) => makeSocket("starting", stage)),
+        ...Array.from({ length: event.spares }, () => makeSocket("starting")),
+      ],
+      question: "", answer: "", tokens: 0, lastWord: 0,
+      marks: [],                // where in the answer a plug was pulled
+      pauses: [],               // one for every recovery in this answer
+      compared: null, problem: "",
+    };
+  },
+  ready(event) {
+    picture.method = event.method;
+    picture.protect = event.protect;
+    picture.sockets = [
+      ...event.stages.map((each) => makeSocket("on", each.stage, each.address, each.layers)),
+      ...event.spares.map((address) => makeSocket("off", null, address)),
+    ];
+  },
+  switching(event) {            // the workers get a new coordinator, which takes a second or two
+    Object.assign(picture, { free: false, method: event.method, switching: true });
+  },
+  free() {
+    picture.free = true;
+    picture.switching = false;
+    if (picture.phase === "loading") picture.phase = "ready";
+  },
+  question(event) {
+    Object.assign(picture, {
+      phase: "reading", free: false, question: event.text, answer: "", tokens: 0,
+      lastWord: event.time, marks: [], pauses: [], compared: null, problem: "",
+    });
+    tidyWall();
+  },
+  token(event) {
+    picture.answer += event.text ?? "";
+    picture.tokens = event.n;
+    picture.lastWord = event.time;
+    // A word that was already on its way can still arrive after a death.
+    if (!someoneIsMissing()) picture.phase = "writing";
+  },
+  pulled(event) {               // someone pressed a button; the death is noticed a moment later
+    addMark(event.stage);
+  },
+  dead(event) {
+    const socket = socketAt(event.address);
+    if (!socket) return;
+    socket.state = "dead";
+    if (!isBusy() || !someoneIsMissing()) return;       // nobody was waiting for this one
+    picture.phase = "stopped";
+    picture.since = picture.lastWord;
+    addMark(socket.stage);
+  },
+  recovered(event) {
+    const before = picture.sockets.filter((each) => each.stage === event.stage);
+    for (const each of before) each.state = "dead";
+    const spare = socketAt(event.address);
+    // A worker that was started just now has no socket yet. It gets the empty one.
+    Object.assign(spare ?? before[0], { state: "on", stage: event.stage, address: event.address,
+                                        layers: before[0].layers, tookOver: true });
+    picture.pauses.push({ ...event.seconds, stage: event.stage, replayed: event.replayed,
+                          bySpare: spare !== undefined });
+    if (isBusy() && !someoneIsMissing()) picture.phase = picture.answer ? "writing" : "reading";
+  },
+  done() {
+    picture.phase = "finished";
+  },
+  compared(event) {
+    picture.compared = event;
+  },
+  spare(event) {                // a new spare goes into the empty socket
+    const place = picture.sockets.findIndex((each) => each.state === "dead");
+    picture.sockets.splice(place, 1, makeSocket("off", null, event.address));
+  },
+  error(event) {
+    const never = ["loading", "broken"].includes(picture.phase);    // it did not even start
+    Object.assign(picture, { phase: never ? "broken" : "failed", problem: event.text });
+  },
+};
+
+// An address is a list, like ["127.0.0.1", 9102], so compare it as text.
+const socketAt = (address) =>
+  picture.sockets.find((each) => String(each.address) === String(address));
+const someoneIsMissing = () => picture.sockets.some((dead) => dead.state === "dead" &&
+  dead.stage !== null && !picture.sockets.some((each) => each.state === "on" && each.stage === dead.stage));
+const isBusy = () => ["reading", "writing", "stopped"].includes(picture.phase);
+
+// "pulled" and "dead" are two reports of one death, so only the first one leaves a mark.
+// It is a new death only if this worker was replaced since its last mark.
+function addMark(stage) {
+  const marks = picture.marks.filter((each) => each.stage === stage).length;
+  const pauses = picture.pauses.filter((each) => each.stage === stage).length;
+  if (marks === pauses) picture.marks.push({ stage, at: picture.answer.length });
+}
+
+// After a recovery the old spare may do worker 2's job at the far end of the wall. That
+// is right while people look at that answer, but it would be confusing in the next one.
+function tidyWall() {
+  const working = picture.sockets.filter((each) => each.state === "on");
+  const others = picture.sockets.filter((each) => each.state !== "on");
+  for (const each of working) each.tookOver = false;
+  working.sort((a, b) => a.stage - b.stage);
+  picture.sockets = [...working, ...others];
+}
+
+// --------------------------------------------------------- When news comes in
+
+// Things to do once, at the moment something happens. The rest is done by draw().
+function react(event) {
+  if (event.type === "question") {
+    following = true;
+    byId("ask-notice").textContent = "";
+    byId("pull-notice").textContent = "";
+    // The question now stands above the answer, so the box is free for the next one.
+    if (byId("question").value.trim() === event.text) byId("question").value = "";
+  }
+  if (event.type === "pulled") following = true;    // do not miss what comes next
+  if (event.type === "dead" && picture.phase === "stopped") {
+    announce(`${workerName(event.stage)} is unplugged. The answer has stopped.`);
+  }
+  if (event.type === "recovered") {
+    const pause = picture.pauses.at(-1);
+    announce(`${replacement(pause)} took over after ${pause.total.toFixed(1)} seconds. ` +
+             "The answer goes on.");
+  }
+  if (event.type === "done") announce("The answer is finished.");
+  if (event.type === "error") announce("The answer could not be finished.");
+}
+
+function announce(text) {
+  byId("announcer").textContent = text;
+}
+
+// ------------------------------------------------------- Asking for something
+
+async function post(path, body, notice) {
+  notice.textContent = "";
+  try {
+    const reply = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    // The server says in plain words why something is not possible right now.
+    if (!reply.ok) notice.textContent = (await reply.json()).problem || "That did not work.";
+  } catch {
+    notice.textContent = "The program does not answer. Is it still running?";
+  }
+}
+
+function ask(question) {
+  byId("question").value = question;
+  post("/ask", { question }, byId("ask-notice"));
+}
+
+byId("form").onsubmit = (event) => {
+  event.preventDefault();       // stay on this page
+  ask(byId("question").value);
+};
+byId("again").onclick = () => ask(picture.question);
+for (const button of document.querySelectorAll(".example")) {
+  button.onclick = () => ask(button.textContent);
+}
+byId("method").onchange = (event) => {
+  post("/method", { method: event.target.value }, byId("pull-notice"));
+};
+function pull(stage) {
+  post(`/kill/${stage}`, {}, byId("pull-notice"));
+}
+
+// ------------------------------------------------------------ Words we reuse
+
+const workerName = (stage) => `Worker ${stage + 1}`;     // people count from one
+const replacement = (pause) => (pause.bySpare ? "The spare" : "A new worker");
+const sentence = (text) => text[0].toUpperCase() + text.slice(1).replace(/\.?$/, ".");
+const seconds = (number) => `${number.toFixed(2)} s`;
+
+function howManyWorkers() {
+  const stages = new Set(picture.sockets.map((socket) => socket.stage).filter((s) => s !== null));
+  return stages.size;
+}
+
+// Seconds since the present wait began. The server's clock and this device's clock may
+// disagree, so each one is only ever compared with itself.
+function waited() {
+  return (serverTime - picture.since) + (performance.now() - arrived) / 1000;
+}
+
+// ------------------------------------------------------------------- Drawing
+
+function draw() {
+  document.body.classList.toggle("busy", isBusy());
+  document.body.classList.toggle("writing", picture.phase === "writing");
+  document.body.classList.toggle("started", picture.question !== "");
+  drawAsk();
+  drawAnswer();
+  drawStatus();
+  drawPulls();
+  drawSockets();
+  drawMethod();
+  tick();
+  follow();
+}
+
+function drawAsk() {
+  for (const button of document.querySelectorAll("#ask, .example, #again")) {
+    button.setAttribute("aria-disabled", String(!picture.free));
+  }
+}
+
+function drawAnswer() {
+  const words = byId("words");
+  byId("asked").textContent = picture.question;
+  words.classList.toggle("welcome", picture.question === "");
+  if (picture.question === "") {
+    words.textContent = welcome();
+    return;
+  }
+  // Cut the answer at every mark, and put a small plug between the pieces.
+  words.replaceChildren();
+  let start = 0;
+  for (const mark of picture.marks) {
+    words.append(picture.answer.slice(start, mark.at), makeMark(mark));
+    start = mark.at;
+  }
+  words.append(picture.answer.slice(start), makeCaret());
+}
+
+// Scroll just far enough to see the newest word, and the story under it.
+function follow() {
+  if (!following || picture.question === "") return;
+  const caret = byId("words").lastElementChild;
+  const below = byId("story").offsetHeight + byId("sockets").offsetHeight;
+  caret.style.scrollMarginBottom = `${below + 12}px`;
+  caret.scrollIntoView({ block: "nearest" });
+}
+
+function welcome() {
+  const count = NUMBERS[howManyWorkers()] || howManyWorkers();
+  if (picture.phase === "loading") {
+    return `Loading. Each of the ${count} programs is reading its part of the model from ` +
+           "the disk. This can take a minute or two.";
+  }
+  if (picture.phase === "broken") {
+    return `The workers did not start. ${sentence(picture.problem)}`;
+  }
+  return `Ask a question. The answer appears here, written by ${count} programs that each ` +
+         "hold a part of one model. While they write, pull a plug.";
+}
+
+function makeMark(mark) {
+  const span = document.createElement("span");
+  span.className = "mark";
+  span.setAttribute("role", "img");
+  span.setAttribute("aria-label", `(${workerName(mark.stage)} was unplugged here)`);
+  span.append(copyOf("mark-template"));
+  return span;
+}
+
+function makeCaret() {
+  const caret = document.createElement("span");
+  caret.className = "caret";
+  return caret;
+}
+
+function drawStatus() {
+  byId("status").textContent = statusText();
+  byId("again").hidden = picture.phase !== "finished";
+}
+
+function statusText() {
+  const down = picture.sockets.find((socket) => socket.state === "dead" && socket.stage !== null);
+  if (picture.switching) return "Switching to the other method.";
+  switch (picture.phase) {
+    case "loading": return "Loading the model.";
+    case "broken":  return "The terminal shows more. Stop the program there, then start it again.";
+    case "reading": return "Reading the question.";
+    case "writing":
+      if (picture.pauses.length) return "Writing again.";
+      return picture.canPull ? "Writing. Pull a plug now." : "Writing. Unplug another computer now.";
+    case "stopped": return "The answer has stopped.";
+    case "failed":  return `This answer went wrong. ${sentence(picture.problem)} You can ask it again.`;
+    case "finished": return finishedText();
+  }
+  if (down) return `${workerName(down.stage)} is gone. The next question brings in a replacement.`;
+  return picture.canPull ? "Ready." : "Ready. The workers run on other computers, so pull the plug there.";
+}
+
+function finishedText() {
+  const cut = picture.tokens >= picture.longest;
+  return (cut ? `Cut off at ${picture.longest} tokens, the limit here. ` : "Finished. ") + comparedText();
+}
+
+function comparedText() {
+  const compared = picture.compared;
+  if (compared && !compared.same) return "The words differ from last time, and that is a bug.";
+  if (compared && compared.earlier_recoveries === 0 && picture.pauses.length) {
+    return "Word for word the same as when nobody pulled a plug.";
+  }
+  if (compared) return "Word for word the same as last time.";
+  if (picture.pauses.length) return "To check the words, ask it again and pull nothing.";
+  return "Now ask it again and pull a plug this time.";
+}
+
+// One line for every plug that was pulled during this answer. The last one is still
+// running if its replacement has not caught up yet.
+function drawPulls() {
+  const lines = picture.pauses.map(pauseLine);
+  if (picture.phase === "stopped") {
+    const mark = picture.marks.at(-1);
+    lines.push(pullLine("", `${workerName(mark.stage)} is unplugged. Its replacement is catching up.`, ""));
+  }
+  byId("pulls").replaceChildren(...lines);
+}
+
+function pauseLine(pause) {
+  const what = `${replacement(pause)} took over from ${workerName(pause.stage).toLowerCase()}, ` +
+               "and the sentence went on.";
+  const how = `${seconds(pause.notice)} to notice, ${seconds(pause.find)} to get a replacement ready, ` +
+              `${seconds(pause.replay)} to re-read ${pause.replayed} tokens.`;
+  return pullLine(seconds(pause.total), what, how);
+}
+
+function pullLine(time, what, how) {
+  const line = document.createElement("div");
+  line.className = "pull-row";
+  line.append(copyOf("mark-template"));
+  const clock = document.createElement("b");
+  clock.className = "time";
+  clock.textContent = time;
+  const text = document.createElement("p");
+  text.textContent = what;
+  const small = document.createElement("small");
+  small.textContent = how;
+  text.append(small);
+  line.append(clock, text);
+  return line;
+}
+
+// Ten times a second: move the clock that is running, if there is one.
+function tick() {
+  if (!picture || document.body.classList.contains("page-is-lost")) return;
+  if (picture.phase === "stopped") {
+    byId("pulls").lastChild.querySelector(".time").textContent = `${waited().toFixed(1)} s`;
+  }
+  if (picture.phase === "loading") {
+    byId("status").textContent = `Loading the model. ${Math.floor(waited())} s so far.`;
+  }
+}
+
+function drawMethod() {
+  for (const input of document.querySelectorAll("[name=method]")) {
+    input.checked = input.value === picture.method;
+    input.disabled = !picture.free;
+  }
+  byId("spare-explained").textContent =
+    `The spare copies worker ${picture.protect + 1} all the time, so it has little to catch up on.`;
+}
+
+// --------------------------------------------------------------- The sockets
+
+function drawSockets() {
+  const list = byId("socket-list");
+  while (list.children.length < picture.sockets.length) {
+    list.append(copyOf("socket-template"));
+  }
+  while (list.children.length > picture.sockets.length) list.lastElementChild.remove();
+  picture.sockets.forEach((socket, i) => drawSocket(list.children[i], socket));
+  movePlugs();
+}
+
+function drawSocket(item, socket) {
+  const button = item.querySelector(".plate");
+  const working = socket.state === "on";
+  item.classList.toggle("switched-on", working);
+  button.classList.toggle("nothing-to-pull", !working || !picture.canPull);
+  button.setAttribute("aria-disabled", String(!working || !isBusy() || !picture.canPull));
+  button.tabIndex = working && picture.canPull ? 0 : -1;
+  button.onclick = working ? () => pull(socket.stage) : null;
+
+  const name = socket.stage === null ? "Spare" : workerName(socket.stage);
+  button.setAttribute("aria-label", `Pull the plug on ${name.toLowerCase()}`);
+  item.querySelector(".who b").textContent = name;
+  item.querySelector(".who span").textContent = socketText(socket);
+}
+
+function socketText(socket) {
+  if (socket.state === "starting") return picture.phase === "broken" ? "not running" : "starting";
+  if (socket.state === "dead") {
+    return picture.phase === "finished" && !picture.free ? "replacing it" : "unplugged";
+  }
+  if (socket.tookOver) return "took over";
+  if (socket.stage === null) {
+    const next = picture.sockets.find((each) => each.state === "off");
+    if (picture.phase === "stopped" && socket === next) return "taking over";
+    return picture.method === "spare" ? `copying worker ${picture.protect + 1}` : "waiting";
+  }
+  return `layers ${socket.layers[0] + 1}–${socket.layers[1] + 1}`;
+}
+
+// ------------------------------------------------------ The cables and plugs
+
+// How far each plug has fallen: 0 is in its socket, 1 is hanging below it.
+const fallen = [];
+
+function movePlugs() {
+  const goal = picture.sockets.map((each) => (["starting", "dead"].includes(each.state) ? 1 : 0));
+  goal.forEach((end, i) => {
+    if (fallen[i] === undefined || lessMotion.matches) fallen[i] = end;
+  });
+  fallen.length = goal.length;
+  drawCables();
+  if (goal.some((end, i) => end !== fallen[i])) slidePlugs(goal);
+}
+
+let sliding = 0;        // the animation frame we are waiting for, if any
+
+function slidePlugs(goal) {
+  cancelAnimationFrame(sliding);
+  sliding = requestAnimationFrame(() => {
+    // Each frame closes a fifth of the distance: quick at first, then slower.
+    goal.forEach((end, i) => {
+      fallen[i] += (end - fallen[i]) * 0.2;
+      if (Math.abs(end - fallen[i]) < 0.005) fallen[i] = end;
+    });
+    drawCables();
+    if (goal.some((end, i) => end !== fallen[i])) slidePlugs(goal);
+  });
+}
+
+// Everything below is measured in the units of the plate drawing: 140 wide, 96 high.
+const PLUG_IN = { x: 50, y: 48, turn: 0 };
+const PLUG_OUT = { x: 60, y: 130, turn: 102 };
+const TAIL = 34;                    // from the middle of a plug to where its cable starts
+
+let lastShapes = "";
+
+function drawCables() {
+  const drawing = byId("cables");
+  const area = byId("sockets").getBoundingClientRect();
+  const plates = [...document.querySelectorAll(".plate svg")].map((plate) => {
+    const box = plate.getBoundingClientRect();
+    return { left: box.left - area.left, top: box.top - area.top, scale: box.width / 140 };
+  });
+  const parts = plates.map((plate, i) => oneCable(plate, fallen[i], picture.sockets[i]));
+  const shapes = rail(plates) + parts.join("");
+  // Drawing the same thing again would make the running dots jump back to their start.
+  if (shapes !== lastShapes) drawing.innerHTML = shapes;
+  lastShapes = shapes;
+}
+
+// The cable along the top edge of the paint. It collects the others and leads to the answer.
+function rail(plates) {
+  const trunk = document.querySelector(".story .trunk").getBoundingClientRect();
+  const start = trunk.left - byId("sockets").getBoundingClientRect().left + 3.5;
+  const end = plates.length ? joint(plates.at(-1)) : start + 16;
+  const line = `M${end} 0 H${start + 16} Q${start} 0 ${start} -16`;
+  return `<g class="live"><path class="cable" d="${line}"/><path class="flow" d="${line}"/></g>`;
+}
+
+// Where a plate's cable meets the rail: a little to the left of the plate.
+const joint = (plate) => plate.left - 16 * plate.scale;
+
+function oneCable(plate, fall, socket) {
+  const between = (a, b) => a + (b - a) * fall;
+  const turn = between(PLUG_IN.turn, PLUG_OUT.turn);
+  const x = plate.left + plate.scale * between(PLUG_IN.x, PLUG_OUT.x);
+  const y = plate.top + plate.scale * between(PLUG_IN.y, PLUG_OUT.y);
+
+  // The direction in which the cable leaves the plug.
+  const angle = turn * Math.PI / 180;
+  const away = { x: -Math.sin(angle), y: Math.cos(angle) };
+  const tail = { x: x + away.x * TAIL * plate.scale, y: y + away.y * TAIL * plate.scale };
+  const bend = between(32, 40) * plate.scale;
+  const from = joint(plate);
+  const line = `M${tail.x} ${tail.y} ` +
+    `C${tail.x + away.x * bend} ${tail.y + away.y * bend} ` +
+    `${from} ${plate.top + plate.scale * between(134, 100)} ${from} 0`;
+
+  const kind = [
+    socket.stage === null || socket.tookOver ? "from-spare" : "",
+    socket.state === "on" ? "live" : "",
+  ].join(" ");
+  return `<g class="${kind}">
+    <path class="cable" d="${line}"/><path class="core" d="${line}"/><path class="flow" d="${line}"/>
+    <g transform="translate(${x} ${y}) rotate(${turn}) scale(${plate.scale})">${plug(fall)}</g>
+  </g>`;
+}
+
+// The pins are inside the wall while the plug is in, so they grow as it comes out.
+function plug(fall) {
+  const pin = (x, width, length) => `<rect class="pin" x="${x - width / 2}" ` +
+    `y="${-24 - length * fall}" width="${width}" height="${length * fall + 2}" rx="2"/>`;
+  return pin(-15, 6, 14) + pin(0, 8, 20) + pin(15, 6, 14) +
+    `<rect class="body" x="-6" y="24" width="12" height="10" rx="2"/>
+     <path class="body" d="M-20 -25 H20 Q27 -25 26 -17 L20 17 Q18 25 10 25 H-10 Q-18 25 -20 17 L-26 -17 Q-27 -25 -20 -25 Z"/>
+     <path class="grip" d="M-11 -8 H11 M-10 1 H10 M-9 10 H9"/>`;
+}
+
+// ------------------------------------------------------------------ Starting
+
+for (const movement of ["wheel", "touchmove"]) {
+  addEventListener(movement, () => { following = false; }, { passive: true });
+}
+addEventListener("resize", () => { if (picture) drawCables(); });
+setInterval(tick, 100);
+connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+name: tests
+
+# Every push runs all tests on Windows and Linux. They use a tiny random model,
+# so nothing big has to be downloaded.
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install PyTorch without graphics card support (Linux)
+        if: runner.os == 'Linux'
+        run: pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+        env:
+          KILLS: "100"
