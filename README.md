@@ -147,3 +147,4 @@ Splitting a model over home computers and replaying the inputs after a failure w
 | [`tests/`](tests) | the tests |
 | [`lessons/`](lessons) | four small steps from "write a sentence" to "split it and give it a memory" |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | how the parts work together, in detail |
+| [`docs/PROJECT_GUIDE_ELI5.pdf`](docs/PROJECT_GUIDE_ELI5.pdf) | the whole project for beginners, with everyday comparisons |
