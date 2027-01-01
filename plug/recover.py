@@ -197,5 +197,6 @@ class Recovery:
                 run=team.run_number, replayed=notes["replayed"], seconds=seconds,
             )
             team.pauses.append(event)
-            for log in list(team.logs) if team.diary else []:
-                team.diary.pause(log.diary_number, event)
+            for log in list(team.logs):
+                if log.diary_number is not None:
+                    team.diary.pause(log.diary_number, event)

@@ -50,15 +50,22 @@ class Coordinator(Team):
             elif text:
                 yield text
 
+    def again(self, turn):
+        """Write a finished answer once more, without saving it, so that the words can be compared."""
+        return self.resume({"number": None, "question": turn["question"], "ids": turn["ids"],
+                            "tokens": [], "max_new": len(turn["tokens"]), "stop": False})
+
     def _answer(self, entry):
         """The main loop. Yields (token, text)."""
         began = time.perf_counter()
         tokens = list(entry["tokens"])  # empty, unless we resume
         speller = self.speller(entry)
-        self.emit("question", text=entry["question"], tokens=len(entry["ids"]))
+        wanted = entry["ids"] + tokens
+        known = self._already_read(wanted)
+        self.emit("question", text=entry["question"], tokens=len(entry["ids"]), known=known)
         try:
-            self._begin(entry)
-            unread = entry["ids"] + tokens
+            self._begin(entry, known)
+            unread = wanted[known:]
             while not self.is_complete(entry, tokens):
                 token_began = time.perf_counter()
                 output = self._read(self.ends.embed(unread))
@@ -77,15 +84,31 @@ class Coordinator(Team):
         except CannotRecover as problem:
             self.emit("error", text=str(problem))
             raise  # in the diary it stays unfinished, so it can be resumed
-        if self.diary:
+        if entry["number"] is not None:
             self.diary.finish(entry["number"])
         self.emit("done", tokens=len(tokens), seconds=time.perf_counter() - began)
 
-    def _begin(self, entry):
-        """Empty the log and every worker's memory."""
+    def _already_read(self, wanted):
+        """How many of these tokens do all workers remember from the last answer?
+
+        In a chat, the next question comes after everything that was said before. Then the
+        workers only have to read what is new. Returns 0 if this is another conversation.
+        """
+        read = self.log.length(0)
+        same_everywhere = all(self.log.length(stage) == read for stage in range(len(self.links)))
+        if same_everywhere and read < len(wanted) and self.log.tokens[:read] == wanted[:read]:
+            return read
+        return 0
+
+    def _begin(self, entry, known):
+        """Get ready. Empty the log and every worker's memory, unless this chat just goes on."""
+        self.log.diary_number = entry["number"]
+        if known:
+            self.log.tokens = entry["ids"] + entry["tokens"]
+            self.recovery.arm()  # a dead worker may have come back in the meantime
+            return
         self.log.clear()
         self.log.tokens = entry["ids"] + entry["tokens"]
-        self.log.diary_number = entry["number"]
         self.recovery.forget(self.log.talk)
         for stage in range(len(self.links)):
             began = time.perf_counter()

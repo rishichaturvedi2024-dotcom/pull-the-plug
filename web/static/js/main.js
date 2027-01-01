@@ -1,0 +1,88 @@
+// Shows the page that the address asks for, like #/chat/7 or #/use/summarise.
+// The menu and the wall stay, so an answer goes on while you look at something else.
+
+import { call, h, icon } from "./tools.js";
+import { connect, currentTurns, isBusy, mine, onChange, picture } from "./live.js";
+import { startWall } from "./wall.js";
+import { leaveChat, showChat } from "./chat.js";
+import { showUse, showUses } from "./use.js";
+import { showHow } from "./how.js";
+import { showResults } from "./results.js";
+import { showHistory } from "./history.js";
+
+const byId = (id) => document.getElementById(id);
+const PAGES = [["chat", "Chat"], ["use", "Use cases"], ["how", "How it works"], ["results", "Results"], ["history", "History"]];
+
+const where = () => {
+  const [name = "chat", detail] = location.hash.replace(/^#\/?/, "").split("/");
+  return { name: PAGES.some(([page]) => page === name) ? name : "chat", detail };
+};
+
+function show() {
+  const { name, detail } = where();
+  const old = byId("page");
+  const page = h("main", { class: "page", id: "page", tabindex: "-1" });       // a new one, so that nothing old is left in it
+  old.replaceWith(page);
+  leaveChat();
+  if (name !== "chat") {
+    byId("composer-place").replaceChildren();
+    document.title = `${PAGES.find(([each]) => each === name)[1]} | Pull the Plug`;
+  }
+  if (name === "chat") showChat(page, Number(detail) || null);
+  if (name === "use") (detail ? showUse : showUses)(page, detail);
+  if (name === "how") showHow(page);
+  if (name === "results") showResults(page);
+  if (name === "history") showHistory(page);
+  document.querySelector(".app").classList.toggle("in-chat", name === "chat");
+  drawMenu();
+  if (started && name !== "chat") page.focus({ preventScroll: true });
+}
+
+function drawMenu() {
+  const { name, detail } = where();
+  byId("menu").replaceChildren(...PAGES.map(([page, title]) =>
+    h("a", { href: `#/${page}`, "aria-label": title, "aria-current": page === name && "page" }, icon(page), h("span", {}, title))));
+  for (const link of byId("recent").querySelectorAll("a")) {
+    link.toggleAttribute("aria-current", name === "chat" && link.hash === `#/chat/${detail}`);
+  }
+}
+
+async function drawRecent() {
+  const chats = await call("GET", "/chats").catch(() => []);
+  byId("recent").replaceChildren(...chats.slice(0, 12).map((chat) =>
+    h("li", {}, h("a", { href: `#/chat/${chat.number}`, title: chat.title.slice(0, 200) }, chat.title.slice(0, 60)))));
+  drawMenu();
+}
+
+let started = false;
+
+onChange((events) => {
+  document.querySelector(".app").classList.toggle("busy", isBusy() || picture.phase === "broken");
+  const asked = events.find((event) => event.type === "asked");
+  if (!started) {
+    started = true;
+    drawRecent();
+    // Somebody opened the app while an answer was being written: show that.
+    const [turn] = currentTurns();
+    if (!location.hash && turn && !turn.done) location.hash = `#/chat/${turn.chat}`;
+  }
+  // A new chat got its number. Whoever started it here goes there.
+  const { name, detail } = where();
+  if (asked && mine.asked && asked.turns.length === 1 && (name === "chat" ? !detail : name === "use")) {
+    location.hash = `#/chat/${picture.turns.get(asked.turns[0]).chat}`;
+  }
+  if (asked) mine.asked = false;
+  if (asked || events.some((event) => event.type === "free")) drawRecent();
+  byId("model").textContent = picture.model ? `${picture.model}, running on this computer only` : "";
+});
+addEventListener("chats-changed", drawRecent);
+addEventListener("hashchange", show);
+addEventListener("back-again", () => {
+  drawRecent();
+  if (["chat", "history"].includes(where().name)) show();
+});
+byId("new-chat").onclick = () => { if (["", "#/chat"].includes(location.hash)) show(); };
+
+startWall();
+show();
+connect();

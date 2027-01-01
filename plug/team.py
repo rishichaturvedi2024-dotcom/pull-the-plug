@@ -108,6 +108,57 @@ class Team:
         return {"number": number, "question": question, "ids": ids, "tokens": [],
                 "max_new": max_new, "stop": stop}
 
+    def new_turn(self, question, max_new, turns=(), longest=3000, **details):
+        """The next question of a chat. `turns` are the ones before it, from diary.chat().
+
+        `longest` is how many tokens we are willing to read. What doesn't fit is left out,
+        oldest first, and the entry says how many turns were `dropped`.
+        `details` go to diary.begin(): the chat's number, and a title.
+        """
+        ids, dropped = self.chat_ids(question, turns, longest)
+        number = self.diary.begin(question, ids, max_new, True, **details) if self.diary else None
+        return {"number": number, "question": question, "ids": ids, "tokens": [],
+                "max_new": max_new, "stop": True, "dropped": dropped}
+
+    def chat_ids(self, question, turns, longest):
+        """Turn a chat into token IDs. Returns them, and how many old turns did not fit."""
+        if turns:
+            ids = self._go_on_after(turns[-1], question)
+            if len(ids) <= longest:
+                return ids, 0
+        for dropped in range(len(turns) + 1):
+            messages = [message for turn in turns[dropped:] for message in (
+                {"role": "user", "content": turn["question"]},
+                {"role": "assistant", "content": turn["words"]})]
+            ids = self._write_out([*messages, {"role": "user", "content": question}])
+            if len(ids) <= longest:
+                break
+        return ids, dropped     # a question always goes through, however long it is
+
+    def _go_on_after(self, turn, question):
+        """The tokens of the last turn, its answer, and then the new question.
+
+        Why not write out the whole chat again? One text can be cut into tokens in several
+        ways, and the model's own way is not always the tokenizer's. Like this, a chat begins
+        with exactly the tokens that the workers have in their memory, see Coordinator._begin.
+        """
+        tokenizer = self._load_tokenizer()
+        before = [{"role": "user", "content": "?"}, {"role": "assistant", "content": "!"}]
+        chat = tokenizer.apply_chat_template([*before, {"role": "user", "content": question}],
+                                             add_generation_prompt=True, tokenize=False)
+        opening = tokenizer.apply_chat_template(before[:1], add_generation_prompt=True, tokenize=False) + "!"
+        if not chat.startswith(opening):
+            raise ValueError("this model writes its chats in a form that we don't know")
+        between = tokenizer.encode(chat[len(opening):], add_special_tokens=False)
+        answer = turn["tokens"]
+        if answer and answer[-1] in self.stop_tokens and between[0] in self.stop_tokens:
+            answer = answer[:-1]  # the answer ended by itself, so its end is there already
+        return turn["ids"] + answer + between
+
+    def _write_out(self, messages):
+        return list(self._load_tokenizer().apply_chat_template(
+            messages, add_generation_prompt=True, return_dict=False))
+
     def is_complete(self, entry, tokens):
         """Is this the end of the answer?"""
         return len(tokens) == entry["max_new"] or bool(
@@ -115,16 +166,12 @@ class Team:
 
     def save(self, entry, token, text):
         """Write a token in the diary. Do this before anybody sees it."""
-        if self.diary and text is None:
-            self.diary.write(entry["number"], token)
-        elif self.diary:
+        if entry["number"] is not None:
             self.diary.write(entry["number"], token, text)
 
     def token_ids(self, question):
         """Turn a question into token IDs, in the form of a chat that this model knows."""
-        return self._load_tokenizer().apply_chat_template(
-            [{"role": "user", "content": question}], add_generation_prompt=True, return_dict=False,
-        )
+        return self._write_out([{"role": "user", "content": question}])
 
     def speller(self, entry):
         """What turns this conversation's tokens into text. None if the question had no text either."""

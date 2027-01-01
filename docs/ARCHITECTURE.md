@@ -51,7 +51,8 @@ Left out on purpose: strangers on the internet (there is no password, so use you
 | `plug/choose.py` | predict the pause and pick a recovery method | |
 | `bench/badwifi.py` | sits in the middle and makes the network bad | |
 | `bench/run.py`, `bench/charts.py` | experiments, results, charts | coordinator, local, badwifi, choose |
-| `web/server.py`, `web/index.html` | the live dashboard | coordinator, local |
+| `web/server.py`, `web/static/` | the app in the browser | coordinator, local |
+| `web/tasks.py` | the prompts of the use cases, and finding the right notes | |
 
 ## Messages (`plug/wire.py`)
 
@@ -256,6 +257,41 @@ class Line:
 - Methods are `replay` and `follow`. Each conversation has its own log.
 - Its events are the coordinator's, with an extra key `talk` on `question`, `token` and `done`.
 - The words of every conversation must be exactly what it would have got alone.
+
+## Chats and pages
+
+**User story.** I talk to a model on my own laptop. I can pull a plug at any moment, in any chat, and the answer still gets finished with the same words. I can also use it for small jobs without thinking of a prompt.
+
+**Turns.** A chat is a list of turns, and a turn is one question with its answer. Every turn is a row in the diary, with the number of its chat.
+
+```python
+Team.new_turn(question, max_new, turns=(), longest=3000, title=None) -> entry    # `turns` come from diary.chat()
+Coordinator.resume(entry)      # writes the answer, for a new entry as well as for one that was cut off
+Coordinator.again(turn)        # the same answer once more, not saved, to compare the words
+```
+
+- The tokens of a new turn are the tokens of the last one, then its answer, then the new question. So they begin with exactly what the workers have read already, and **only the new part is read**. `Coordinator` checks this token by token. If anything differs, it starts from nothing.
+- If a chat gets longer than `longest` tokens, the oldest turns are left out and the rest is read again. The event `asked` then says how many were `dropped`.
+- A turn can have a `title`, a short text to show instead of the full prompt.
+- A `recovered` event is saved with `at`, the number of tokens the answer had at that moment.
+
+**Server.**
+
+| Address | What it does |
+|---|---|
+| `POST /ask` `question`, `chat` (or none) | the next turn of a chat, or a new chat |
+| `POST /task/NAME` | builds the prompt for a use case (`web/tasks.py`) and starts a chat with it |
+| `POST /ask-many` `questions` | two to four new chats at once |
+| `POST /stop` | ends the answer. What was written stays |
+| `POST /check/TURN` | writes the same answer again without saving it, and sends `compared` |
+| `GET /chats`, `GET /chats/N`, `DELETE /chats/N` | the diary |
+| `GET /results` | the numbers in `bench/results`, for the charts |
+
+Every `question`, `token`, `done` and `compared` event carries `turn`, its number in the diary. `asked` lists them as `turns`.
+
+**Pages** (`web/static`, plain JavaScript modules): `#/chat/N`, `#/use/NAME`, `#/how`, `#/results`, `#/history`. The wall with the plugs is next to all of them.
+
+**Edge cases.** Nothing typed; text too long (the page says how long it may be); question during an answer; stop before the first word; plug pulled during a check; the program killed in the middle of a chat; a chat deleted while it is being written (refused); a database from before there were chats (each answer becomes a chat of its own).
 
 ## Local cluster (`plug/local.py`)
 

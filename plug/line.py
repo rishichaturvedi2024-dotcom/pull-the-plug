@@ -146,7 +146,7 @@ class Line(Team):
 
     def _finish(self, log, answers, began):
         self._drop(log)
-        if self.diary:
+        if log.diary_number is not None:
             self.diary.finish(log.diary_number)
         self.emit("done", talk=log.talk, tokens=len(answers[log.talk]), seconds=time.perf_counter() - began)
 

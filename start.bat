@@ -1,6 +1,13 @@
 @echo off
-rem Double-click this file to set up the project and open the dashboard.
+rem Double-click this file to set up the project and open the app.
+rem start-1.5B.bat does the same with a model three times as big.
 cd /d "%~dp0"
+set SIZE=0.5B
+set FOLDER=model
+if not "%~1"=="" (
+    set SIZE=%~1
+    set FOLDER=model-%~1
+)
 
 if not exist .venv (
     echo Making a private place for this project's libraries ...
@@ -14,17 +21,17 @@ if errorlevel 1 (
     python -m pip install -r requirements.txt || goto :problem
 )
 
-if not exist model\model.safetensors (
-    echo Downloading the language model, about 1 GB ...
-    python -c "from huggingface_hub import snapshot_download as d; d('Qwen/Qwen2.5-0.5B-Instruct', local_dir='model')" || goto :problem
+if not exist %FOLDER%\model.safetensors (
+    echo Downloading Qwen2.5 %SIZE%. That is about 1 GB, or 3 GB for the 1.5B model ...
+    python -c "from huggingface_hub import snapshot_download as d; d('Qwen/Qwen2.5-%SIZE%-Instruct', local_dir='%FOLDER%')" || goto :problem
 )
 
 echo.
-echo The dashboard opens in your browser. Keep this window open while you use it.
+echo The app opens in your browser. Keep this window open while you use it.
 echo Press Ctrl+C here to stop.
 echo.
 start "" /b cmd /c "timeout /t 4 /nobreak >nul & start http://127.0.0.1:8000"
-python -m web.server
+python -m web.server --model %FOLDER%
 if errorlevel 1 goto :problem
 exit /b
 

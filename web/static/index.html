@@ -1,0 +1,62 @@
+<!doctype html>
+<!--
+  Pull the Plug, the app. This file is only the frame: the menu on the left, the page in the
+  middle, and the wall with the plugs on the right. The pages are in js/, one file each.
+
+    js/main.js     which page is shown
+    js/live.js     listens to web/server.py and keeps a picture of how things stand
+    js/wall.js     the plugs
+    js/chat.js     js/use.js     js/how.js     js/results.js     js/history.js
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pull the Plug</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 4h3v7H9zM20 4h3v7h-3zM5 11h22v7q0 7-8 7v5h-6v-5q-8 0-8-7z' fill='%230c4a38'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/js/main.js"></script>
+</head>
+<body>
+<a class="skip" href="#page">Skip to the page</a>
+<p class="lost" role="alert" id="lost"></p>
+
+<div class="app">
+  <header class="rail">
+    <a class="brand" href="#/chat">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 3h3v8H9zM20 3h3v8h-3zM5 11h22v7q0 7-8 7v6h-6v-6q-8 0-8-7z"/></svg>
+      <span>Pull the Plug</span>
+    </a>
+    <a class="button new-chat" href="#/chat" id="new-chat">New chat</a>
+    <nav aria-label="Pages" id="menu"></nav>
+    <section class="recent" aria-labelledby="recent-title">
+      <h2 id="recent-title">Recent chats</h2>
+      <ul id="recent"></ul>
+    </section>
+    <p class="model" id="model"></p>
+  </header>
+
+  <main class="page" id="page" tabindex="-1"></main>
+  <div class="composer-place" id="composer-place"></div>
+
+  <aside class="wall" aria-label="The programs that run the model">
+    <div class="news">
+      <p class="clock" id="clock"></p>
+      <p class="status" id="status"></p>
+    </div>
+    <ul class="sockets" id="sockets"></ul>
+    <div class="under">
+      <p class="notice" id="wall-notice" role="status"></p>
+      <p class="method-now" id="method-now"></p>
+    </div>
+    <svg class="elbow" viewBox="0 0 26 40" aria-hidden="true">
+      <path class="cable" d="M22 0 V18 Q22 34 6 34 H-2"/><path class="flow" d="M22 0 V18 Q22 34 6 34 H-2"/>
+    </svg>
+  </aside>
+</div>
+
+<!-- Deaths and recoveries are read out here, for people who cannot see the plugs. -->
+<p class="only-for-screen-readers" id="announcer" aria-live="assertive"></p>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

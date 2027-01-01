@@ -2,11 +2,21 @@
 
 [![tests](https://github.com/rishichaturvedi2024-dotcom/pull-the-plug/actions/workflows/tests.yml/badge.svg)](https://github.com/rishichaturvedi2024-dotcom/pull-the-plug/actions/workflows/tests.yml)
 
-One language model, split over several programs or laptops. Kill one in the middle of a sentence, and the answer goes on, word for word the same.
+A chatbot on your own computer. Its language model is split over several programs or laptops. Kill one in the middle of a sentence, and the answer goes on, word for word the same.
 
 ![Worker 2 was unplugged while the model was writing. A spare took over after 0.16 seconds and the text is unchanged.](docs/pictures/finished.png)
 
 The small orange plug in the text marks the spot where worker 2 was killed.
+
+## What you can do with it
+
+- **Chat.** It remembers the conversation. For the next question, the workers only read what is new: in one of my chats 20 tokens instead of 115.
+- **Use cases.** Summarise a text, translate it, fix your writing, ask your own notes, or ask three questions at once.
+- **Pull a plug at any moment, in all of them.** "Check the words" then writes the same answer again and compares every token.
+- **How it works**, as a film of six steps with the times of your own last pull, and the **results** as charts.
+- **History.** Every chat is in one SQLite file on your computer. If the whole program is killed, it finishes the answer after the next start.
+
+![The page that explains, step by step, how a spare takes over](docs/pictures/how-it-works.png)
 
 ## Results
 
@@ -58,13 +68,14 @@ More about it:
 - **A dead worker and a slow one look the same from outside.** A heartbeat on its own connection asks five times per second. One second of silence counts as dead.
 - **A worker that was only asleep can come back.** Every message carries a run number, so its old answers are refused.
 - **The coordinator can die too.** Every token is saved in an SQLite database before it is shown. After a restart, the answer is finished from the next word.
+- **A chat goes on from memory.** A new turn starts with exactly the tokens that the workers have read already. The coordinator compares them, and sends only the rest.
 - **Several conversations run like an assembly line.** While worker 3 has one, worker 2 works on the next.
 
 ![Three questions answered at the same time, all of them through the same failure](docs/pictures/three-answers.png)
 
 ## Try it
 
-You need Python 3.13 and about 8 GB of memory. On Windows, double-click `start.bat`. It installs everything, downloads the model (1 GB) and opens the page.
+You need Python 3.13 and about 8 GB of memory. On Windows, double-click `start.bat`. It installs everything, downloads the model (1 GB) and opens the page. `start-1.5B.bat` does the same with Qwen2.5-1.5B, which needs about 9 GB of free memory.
 
 By hand, or on Linux:
 
@@ -98,6 +109,8 @@ python -m web.server --workers 127.0.0.1:9101,192.168.1.20:9102,127.0.0.1:9103
 
 `python -m pytest` starts real worker processes with a tiny random model, kills or freezes them at random moments, and compares every token with the original library. That includes deaths while the question is being read, two in a row, a replacement that dies during the recovery, and a killed coordinator. GitHub runs 100 random cases for one conversation and 100 for several, on Windows and Linux, with every push.
 
+The app itself is tested by clicking through it in a real browser, with pretend workers behind it: `pip install playwright`, `playwright install chromium`, `python -m pytest tests/test_browser.py`.
+
 To repeat the measurements (about 45 minutes):
 
 ```
@@ -111,6 +124,7 @@ python -m bench.charts bench/results/windows
 
 ## Limits
 
+- Qwen2.5-0.5B is a very small model. It writes fluent sentences, but it makes mistakes. Once it translated "water" as "coffee", and a summary turned 40 lakh into 40 million. The app keeps the model's words safe, and it can't make them right.
 - This small model fits into one computer, and there you don't need to split it. Splitting is for models that don't fit. I used a small one so that hundreds of runs are possible.
 - All programs together need 43% more memory than the library, because each one loads PyTorch.
 - For the speed test, each program could use one processor core, as if it were a laptop of its own. So the split model had more cores in total. It makes a single answer no faster.
@@ -128,7 +142,7 @@ Splitting a model over home computers and replaying the inputs after a failure w
 | | |
 | --- | --- |
 | [`plug/`](plug) | the engine, one job per file |
-| [`web/`](web) | the page with the sockets and its server |
+| [`web/`](web) | the app in the browser and its server |
 | [`bench/`](bench) | the experiments, and a fake bad network |
 | [`tests/`](tests) | the tests |
 | [`lessons/`](lessons) | four small steps from "write a sentence" to "split it and give it a memory" |

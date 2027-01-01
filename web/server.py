@@ -1,4 +1,4 @@
-"""The live page: one answer, a few workers, and a plug to pull.
+"""The app in the browser: chats, use cases, and a few workers with plugs to pull.
 
     page  -- POST /ask, /kill/1, /method -->  Demo  -->  Coordinator or Line
     page  <-- the log, over a WebSocket ----  Demo  <--  Coordinator or Line (on_event)
@@ -10,8 +10,10 @@ Everything that happens is written in one log, and every open page reads along. 
 that joins halfway through an answer reads the log from the start and catches up. A
 replacement worker does the same with its own log, see plug/recover.py.
 
-The answers are also saved in a database, the diary. If this program is killed in the
+The chats are also saved in a database, the diary. If this program is killed in the
 middle of an answer, it finishes that answer the next time it starts.
+
+In here, a "turn" is one question with its answer, and a chat is a list of turns.
 
 Run it from the project folder:   python -m web.server --model model
 """
@@ -19,12 +21,13 @@ import argparse
 import asyncio
 import gc
 import ipaddress
+import json
 import logging
 import socket
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -36,9 +39,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from plug.diary import Diary
+from web.results import results
+from web.tasks import TASKS, NotPossible
 
 HERE = Path(__file__).parent
 LONGEST_ANSWER = 1000       # tokens. Most answers end by themselves much earlier
+LONGEST_CHAT = 3000         # tokens. What doesn't fit is left out, oldest first
+CHECKING = "checking the words"
 METHODS_FOR_SEVERAL = ("follow", "auto", "replay")      # what a Line can do
 
 
@@ -63,6 +70,11 @@ class Demo:
         self.dead = []              # addresses of workers that died, see replace_spares()
         self.recoveries = 0         # during the present answer
         self.answers = {}           # question -> what we know about its answer, see compare()
+        self.connection = None      # (workers, spares) of the last writer, see reconnect()
+        self.next_chat = None       # the chat that the next question belongs to
+        self.turns = []             # the numbers of the turns that are being written, or were last
+        self.stopping = False       # somebody pressed Stop
+        self.again = None           # the tokens that we got so far while checking an answer
 
     def happened(self, event):
         """Write down an event. The coordinator calls this from its own threads."""
@@ -76,7 +88,19 @@ class Demo:
             self.where[event["stage"]] = event["address"]
             self.recoveries += 1
             self.is_alive(event["address"])
-        self.log.append({"time": time.time(), **event})
+        if event["type"] in ("question", "token", "done", "compared"):
+            if self.again is not None and event["type"] != "compared":
+                event = self.checked(event)     # these words are on the page already
+            else:
+                event = {**event, "turn": self.turns[event.get("talk", 0)]}
+        if event:
+            self.log.append({"time": time.time(), **event})
+
+    def checked(self, event):
+        """While we check an answer, the page only hears how far we are."""
+        if event["type"] == "token":
+            self.again.append(event["id"])
+            return {"type": "checking", "turn": self.turns[0], "tokens": event["n"]}
 
     # ---- Starting and stopping
 
@@ -85,11 +109,14 @@ class Demo:
         workers = len(away) or self.options.stages
         spares = len(self.options.spare_addresses) if away else self.options.spares
         self.happened({"type": "loading", "workers": workers, "spares": spares,
-                       "can_pull": not away, "longest": LONGEST_ANSWER})
+                       "can_pull": not away, "longest": LONGEST_ANSWER,
+                       "model": name_of_model(self.options.model)})
         cut_off = self.find_cut_off()
         if cut_off:                         # show the old words now, loading takes a while
-            self.happened({"type": "asked", "questions": [each["question"] for each in cut_off],
-                           "saved": [each["words"] for each in cut_off]})
+            for each in cut_off:            # the crash was an interruption too, so remember where
+                self.diary.pause(each["number"], {"type": "crash"})
+            self.asked(cut_off, saved=[each["words"] for each in cut_off],
+                       pauses=[self.diary.turn(each["number"])["pauses"] for each in cut_off])
         self.in_background("loading the model", self.load, cut_off)
 
     def load(self, cut_off):
@@ -146,13 +173,14 @@ class Demo:
             if self.doing:
                 raise Refused(f"Still {self.doing}. Try again in a moment.")
             self.doing = doing
+            self.stopping = False
 
         def work():
             try:
                 job(*details)
             except Exception as problem:
                 self.happened({"type": "error", "text": str(problem)})
-            if self.writer:             # if the start went wrong, we stay busy for ever
+            if self.writer or self.connection:      # if the start went wrong, we stay busy for ever
                 self.doing = None
                 self.happened({"type": "free"})
 
@@ -160,48 +188,93 @@ class Demo:
 
     # ---- What the page can ask for
 
-    def ask(self, questions):
+    def ask(self, questions, chat=None, title=None):
+        """One question in a chat, or several that each begin a new one."""
         questions = [question.strip() for question in questions]
         if not all(questions):
             raise Refused("Type a question first.")
-        self.in_background("connecting", self.answer, questions)
+        if chat and not self.diary.chat(chat):
+            raise Refused("This chat was deleted. Start a new one.")
+        if not self.doing:
+            self.next_chat = chat
+        self.in_background("connecting", self.answer, questions, chat, title)
 
-    def answer(self, questions):
-        self.happened({"type": "asked", "questions": questions})
-        several = len(questions) > 1
-        if several != self.several:
+    def answer(self, questions, chat, title):
+        self.connect_for(len(questions) > 1)
+        turns = self.diary.chat(chat) if chat else []
+        entries = [self.writer.new_turn(question, LONGEST_ANSWER, turns, LONGEST_CHAT, chat=chat, title=title)
+                   for question in questions]
+        self.asked(entries, dropped=entries[0]["dropped"])
+        self.write(entries, [""] * len(entries), recoveries=0)
+
+    def asked(self, entries, **details):
+        self.turns = [entry["number"] for entry in entries]
+        saved = [self.diary.turn(number) for number in self.turns]
+        self.happened({"type": "asked", "questions": [entry["question"] for entry in entries],
+                       "turns": self.turns, "chats": [turn["chat"] for turn in saved],
+                       "titles": [turn["title"] for turn in saved], **details})
+
+    def connect_for(self, several):
+        if several != self.several or self.writer is None:
             allowed = not several or self.method in METHODS_FOR_SEVERAL
             self.reconnect(self.method if allowed else "follow", several)
-        if several:
-            pieces = self.writer.ask_many(questions, max_new=LONGEST_ANSWER)
-        else:
-            pieces = ((0, piece) for piece in self.writer.ask(questions[0], max_new=LONGEST_ANSWER))
-        self.write(questions, [""] * len(questions), pieces, recoveries=0)
 
     def resume(self, entries):
         """Finish the answers that find_cut_off() found."""
-        if self.several:
-            pieces = self.writer.resume_many(entries)
-        else:
-            pieces = ((0, piece) for piece in self.writer.resume(entries[0]))
         # The crash was an interruption too, so it counts as one recovery.
-        self.write([each["question"] for each in entries], [each["words"] for each in entries],
-                   pieces, recoveries=1)
+        self.write(entries, [each["words"] for each in entries], recoveries=1)
 
-    def write(self, questions, answers, pieces, recoveries):
+    def write(self, entries, answers, recoveries):
         """Let the writer finish all answers. The page gets every word from a "token" event."""
         self.recoveries = recoveries
         self.doing = "answering"
-        for talk, piece in pieces:
-            answers[talk] += piece
-        for talk, question in enumerate(questions):
-            self.compare(talk, question, answers[talk], alone=len(questions) == 1)
+        if self.several:
+            pieces = self.writer.resume_many(entries)
+        else:
+            pieces = one_by_one(self.writer.resume(entries[0]))
+        if self.read_until_stopped(pieces, answers):
+            for talk, entry in enumerate(entries):
+                self.compare(talk, tuple(entry["ids"]), answers[talk], alone=len(entries) == 1)
         self.doing = "starting a new spare"
+        self.replace_spares()
+
+    def read_until_stopped(self, pieces, answers):
+        """Returns False if somebody pressed Stop."""
+        with closing(pieces):           # tells the writer that nobody listens any more
+            for talk, piece in pieces:
+                answers[talk] += piece
+                if self.stopping:
+                    self.happened({"type": "stopped", "turns": self.turns})
+                    return False
+        return True
+
+    def stop(self):
+        if self.doing not in ("connecting", "answering", CHECKING):
+            raise Refused("Nothing is being written.")
+        self.stopping = True
+
+    def check(self, number):
+        """Write a finished answer once more, and see if the words are the same."""
+        turn = self.diary.turn(number)
+        if not turn or not turn["finished"] or not turn["tokens"]:
+            raise Refused("There is no finished answer to check.")
+        self.in_background(CHECKING, self.write_again, turn)
+
+    def write_again(self, turn):
+        self.connect_for(several=False)
+        self.turns, self.again = [turn["number"]], []
+        self.happened({"type": "checking", "turn": turn["number"], "tokens": 0, "of": len(turn["tokens"])})
+        try:
+            if self.read_until_stopped(one_by_one(self.writer.again(turn)), [""]):
+                self.happened({"type": "compared", "same": self.again == turn["tokens"], "checked": True,
+                               "pulls": len(turn["pauses"])})
+        finally:
+            self.again = None
         self.replace_spares()
 
     def compare(self, talk, question, words, alone):
         """The same question must always give the same words, plug pulled or not, asked alone
-        or together with others. Check it."""
+        or together with others. Check it. In a chat, the question is all that was said so far."""
         earlier = self.answers.get(question)
         if earlier:
             self.happened({"type": "compared", "talk": talk, "same": words == earlier["words"],
@@ -237,11 +310,26 @@ class Demo:
         """Kill the worker that has this stage."""
         if self.cluster is None:
             raise Refused("The workers run on other computers. Pull the plug there.")
-        if self.doing != "answering" or stage not in self.where:
+        if self.doing not in ("answering", CHECKING) or stage not in self.where:
             raise Refused("Ask a question first, then pull a plug while the answer comes out.")
         # Tell the pages first, so the mark lands right after the last word.
         self.happened({"type": "pulled", "stage": stage})
         self.cluster.kill(self.where[stage])
+
+    def chat(self, number):
+        """A chat for the page, without the long lists of tokens."""
+        turns = self.diary.chat(number)
+        for turn in turns:
+            del turn["ids"]
+            turn["tokens"] = len(turn["tokens"])
+        return turns
+
+    def forget(self, chat):
+        """Delete a chat, unless somebody is about to write in it."""
+        busy = self.doing and (chat == self.next_chat or any(
+            turn["number"] in self.turns for turn in self.diary.chat(chat)))
+        if busy or not self.diary.forget(chat):
+            raise Refused("This chat is being written right now. Stop it first, or wait a moment.")
 
     def set_method(self, method):
         if self.several and method not in METHODS_FOR_SEVERAL:
@@ -251,13 +339,38 @@ class Demo:
     def reconnect(self, method, several):
         """A writer keeps its method for life, so make a new one for the same workers."""
         self.happened({"type": "switching", "method": method, "several": several})
-        workers = [self.where[stage] for stage in sorted(self.where)]
-        spares = self.writer.spares
-        self.writer.close()
+        if self.writer:         # there is none if this went wrong the last time
+            self.connection = [self.where[stage] for stage in sorted(self.where)], self.writer.spares
+            self.writer.close()
         self.writer = None      # every writer holds a big table of words, so first let go
         gc.collect()            # of the old one, or a small laptop runs out of memory
         self.method, self.several = method, several
-        self.connect(workers, spares)
+        try:
+            self.connect(*self.connection)
+        except Exception:
+            if self.cluster is None:
+                raise           # the next question tries again
+            # Too many workers died while nobody was connected to them. Begin with new ones.
+            self.cluster.close()
+            self.start_cluster()
+            self.dead = []
+            self.connect(self.cluster.workers, self.cluster.spares)
+
+
+def name_of_model(folder):
+    """What the menu says. The width of the layers tells which size of Qwen2.5 this is."""
+    sizes = {896: "0.5B", 1536: "1.5B", 2048: "3B", 3584: "7B"}
+    with suppress(OSError, ValueError):
+        width = json.loads((Path(folder) / "config.json").read_text(encoding="utf-8")).get("hidden_size")
+        return f"Qwen2.5 {sizes.get(width, '')}".strip()
+    return "Qwen2.5"
+
+
+def one_by_one(pieces):
+    """One answer, in the form in which a Line hands out several: (which answer, piece of text)."""
+    with closing(pieces):
+        for piece in pieces:
+            yield 0, piece
 
 
 # ---- Web addresses
@@ -284,24 +397,46 @@ def why_refuse(headers):
 def make_app(demo):
     app = FastAPI(title="Pull the Plug")
     app.mount("/fonts", StaticFiles(directory=HERE / "fonts"))
+    app.mount("/static", StaticFiles(directory=HERE / "static"))
 
     @app.middleware("http")
     async def only_our_page(request, call_next):
         reason = why_refuse(request.headers)
-        return JSONResponse({"problem": reason}, 403) if reason else await call_next(request)
+        if reason:
+            return JSONResponse({"problem": reason}, 403)
+        reply = await call_next(request)
+        reply.headers["Cache-Control"] = "no-cache"     # after an update, nobody sees an old page
+        return reply
 
     @app.exception_handler(Refused)
+    @app.exception_handler(NotPossible)
     async def not_now(request, problem):
         return JSONResponse({"problem": str(problem)}, 409)
 
     @app.get("/")
     def page():
-        return FileResponse(HERE / "index.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(HERE / "static" / "index.html")
 
     # Body(embed=True) means: expect {"question": "..."} and hand us only the text.
     @app.post("/ask")
-    def ask(question: str = Body(embed=True)):
-        demo.ask([question])
+    def ask(question: str = Body(embed=True), chat: int | None = Body(None, embed=True)):
+        demo.ask([question], chat)
+
+    @app.post("/task/{name}")
+    def task(name: Literal["summarise", "translate", "rewrite", "notes"], details: dict[str, str] = Body()):
+        try:
+            prompt, title = TASKS[name](**details)
+        except (TypeError, KeyError):
+            raise Refused("This page is out of date. Reload it.") from None
+        demo.ask([prompt], title=title)
+
+    @app.post("/stop")
+    def stop():
+        demo.stop()
+
+    @app.post("/check/{turn}")
+    def check(turn: int):
+        demo.check(turn)
 
     @app.post("/ask-many")
     def ask_many(questions: list[str] = Body(embed=True, min_length=2, max_length=4)):
@@ -315,9 +450,21 @@ def make_app(demo):
     def method(method: Literal["follow", "auto", "replay", "spare", "restart"] = Body(embed=True)):
         demo.set_method(method)
 
-    @app.get("/history")
-    def history():
-        return demo.diary.history()
+    @app.get("/chats")
+    def chats():
+        return demo.diary.chats()
+
+    @app.get("/chats/{number}")
+    def chat(number: int):
+        return demo.chat(number)
+
+    @app.delete("/chats/{number}")
+    def forget(number: int):
+        demo.forget(number)
+
+    @app.get("/results")
+    def measured():
+        return results()
 
     @app.websocket("/live")
     async def live(browser: WebSocket):
@@ -336,11 +483,14 @@ async def read_along(browser, demo):
     with suppress(WebSocketDisconnect):     # this is how we notice that it was closed
         while True:
             events = demo.log[sent:]
+            new = len(events)
+            if sent == 0:       # the words of older answers are in the diary, so leave them out
+                events = [each for each in events if each["type"] != "token" or each["turn"] in demo.turns]
             if events:
                 # Our clock goes along. The page has to know how long ago something was,
                 # and the clock of a phone may be wrong.
                 await browser.send_json({"events": events, "now": time.time()})
-                sent += len(events)
+                sent += new
             # Rest a moment. The page never says anything, but listening while we rest
             # means that we hear it leave.
             with suppress(TimeoutError):

@@ -13,13 +13,14 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import suppress
 
 import psutil
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS conversations (
     number INTEGER PRIMARY KEY, started REAL, finished REAL,
-    question TEXT, ids TEXT, max_new INTEGER, stop INTEGER
+    question TEXT, ids TEXT, max_new INTEGER, stop INTEGER, chat INTEGER, title TEXT
 );
 CREATE TABLE IF NOT EXISTS tokens (
     conversation INTEGER, n INTEGER, token INTEGER, text TEXT, PRIMARY KEY (conversation, n)
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 CREATE TABLE IF NOT EXISTS pauses (conversation INTEGER, event TEXT);
 CREATE TABLE IF NOT EXISTS claims (conversation INTEGER PRIMARY KEY, program TEXT);
 """
+NEWER_COLUMNS = {"chat": "INTEGER", "title": "TEXT"}  # a database from before there were chats lacks these
 
 
 class Diary:
@@ -52,6 +54,11 @@ class Diary:
         # file is never half changed.
         self.database.execute("PRAGMA journal_mode = WAL")
         self.database.executescript(TABLES)
+        existing = {column[1] for column in self.database.execute("PRAGMA table_info(conversations)")}
+        for name, kind in NEWER_COLUMNS.items():
+            if name not in existing:
+                with suppress(sqlite3.OperationalError):  # another program did it just now
+                    self.database.execute(f"ALTER TABLE conversations ADD COLUMN {name} {kind}")
 
     def __enter__(self):
         return self
@@ -63,13 +70,17 @@ class Diary:
         with self.lock:
             self.database.close()
 
-    def begin(self, question, ids, max_new, stop):
-        """A new conversation. Returns its number."""
-        row = (time.time(), question, json.dumps(list(ids)), max_new, stop)
+    def begin(self, question, ids, max_new, stop, chat=None, title=None):
+        """A question and its answer, which is still empty. Returns its number.
+
+        `chat` is the number of the chat that it belongs to. Without it, a new chat begins, and
+        that gets the number of its first question.
+        """
+        row = (time.time(), question, json.dumps(list(ids)), max_new, stop, chat, title)
         with self.lock, self.database:  # both changes, or none
             number = self.database.execute(
-                "INSERT INTO conversations (started, question, ids, max_new, stop) VALUES (?, ?, ?, ?, ?)",
-                row).lastrowid
+                "INSERT INTO conversations (started, question, ids, max_new, stop, chat, title) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)", row).lastrowid
             self.database.execute("INSERT INTO claims VALUES (?, ?)", (number, self.program))
         self.counts[number] = 0
         return number
@@ -85,8 +96,64 @@ class Diary:
         self._change("UPDATE conversations SET finished = ? WHERE number = ?", (time.time(), number))
 
     def pause(self, number, event):
-        """Remember a `recovered` event."""
+        """Remember a `recovered` event, and how many tokens the answer had at that moment."""
+        event = {**event, "at": self.counts.get(number, 0)}
         self._change("INSERT INTO pauses VALUES (?, ?)", (number, json.dumps(event)))
+
+    def chats(self, limit=200):
+        """All chats, the ones used last first: number, title, started, turns and plugs pulled."""
+        rows = self._look_up(
+            "SELECT COALESCE(chat, number), COALESCE(title, question), started, "
+            "(SELECT COUNT(*) FROM pauses WHERE conversation = number) "
+            "FROM conversations WHERE question IS NOT NULL ORDER BY number")
+        chats = {}
+        for number, title, started, pulls in rows:
+            # The first turn gives the chat its title.
+            chat = chats.setdefault(number, {"number": number, "title": title, "turns": 0, "pulls": 0})
+            chat["turns"] += 1
+            chat["pulls"] += pulls
+            chat["started"] = started
+        return sorted(chats.values(), key=lambda chat: chat["started"], reverse=True)[:limit]
+
+    def chat(self, number):
+        """All turns of a chat, oldest first. An empty list if there is no such chat."""
+        return [self.turn(each) for (each,) in self._look_up(
+            "SELECT number FROM conversations WHERE COALESCE(chat, number) = ? AND question IS NOT NULL "
+            "ORDER BY number", (number,))]
+
+    def turn(self, number):
+        """One question with its answer. None if it isn't there."""
+        rows = self._look_up("SELECT COALESCE(chat, number), started, finished, question, title, ids, max_new "
+                             "FROM conversations WHERE number = ?", (number,))
+        if not rows:
+            return None
+        names = ("chat", "started", "finished", "question", "title", "ids", "max_new")
+        turn = {"number": number, **dict(zip(names, rows[0]))}
+        turn["ids"] = json.loads(turn["ids"])
+        turn["tokens"], turn["words"] = self._tokens(number)
+        turn["pauses"] = self._pauses(number)
+        for pause in turn["pauses"]:
+            before = self._tokens(number, pause.get("at", 0))[1]
+            pause["letters"] = len(before.encode("utf-16-le")) // 2  # how JavaScript counts: 😀 is two
+        return turn
+
+    def forget(self, number):
+        """Delete a chat. Returns False if another program is writing it right now.
+
+        Its rows stay, with nothing in them. Without them, SQLite would give their numbers to the
+        next chats, and somebody who still writes to the old chat would write into a new one.
+        """
+        turns = self.chat(number)
+        for turn in turns:
+            if turn["finished"] is None and not self._claim(turn["number"]):
+                return False
+        numbers = [(turn["number"],) for turn in turns]
+        with self.lock, self.database:  # everything, or nothing
+            self.database.executemany("DELETE FROM tokens WHERE conversation = ?", numbers)
+            self.database.executemany("DELETE FROM pauses WHERE conversation = ?", numbers)
+            self.database.executemany("UPDATE conversations SET question = NULL, title = NULL, chat = NULL, "
+                                      "ids = '[]', finished = 0 WHERE number = ?", numbers)
+        return True
 
     def unfinished(self):
         """The conversations that a crash has cut off, oldest first. See `resume` in coordinator.py.
@@ -120,19 +187,26 @@ class Diary:
     def history(self, limit=50):
         """The newest conversations, newest first."""
         rows = self._look_up("SELECT number, started, finished, question FROM conversations "
-                             "ORDER BY number DESC LIMIT ?", (limit,))
+                             "WHERE ids != '[]' ORDER BY number DESC LIMIT ?", (limit,))
         history = []
         for number, started, finished, question in rows:
             tokens, words = self._tokens(number)
-            pauses = self._look_up("SELECT event FROM pauses WHERE conversation = ?", (number,))
             history.append({"number": number, "started": started, "finished": finished,
                             "question": question, "tokens": tokens, "words": words,
-                            "pauses": [json.loads(event) for (event,) in pauses]})
+                            "pauses": self._pauses(number)})
         return history
 
-    def _tokens(self, number):
-        """All tokens of a conversation as a list, and their text as one string."""
-        rows = self._look_up("SELECT token, text FROM tokens WHERE conversation = ? ORDER BY n", (number,))
+    def _pauses(self, number):
+        rows = self._look_up("SELECT event FROM pauses WHERE conversation = ?", (number,))
+        return [json.loads(event) for (event,) in rows]
+
+    def _tokens(self, number, first=-1):
+        """The tokens of a conversation as a list, and their text as one string.
+
+        All of them, or only the `first` few. SQLite reads a limit of -1 as "no limit".
+        """
+        rows = self._look_up("SELECT token, text FROM tokens WHERE conversation = ? ORDER BY n LIMIT ?",
+                             (number, first))
         return [token for token, _ in rows], "".join(text or "" for _, text in rows)
 
     def _change(self, command, values):
