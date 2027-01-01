@@ -30,8 +30,7 @@ echo.
 echo The app opens in your browser. Keep this window open while you use it.
 echo Press Ctrl+C here to stop.
 echo.
-start "" /b cmd /c "timeout /t 4 /nobreak >nul & start http://127.0.0.1:8000"
-python -m web.server --model %FOLDER%
+python -m web.server --model %FOLDER% --open
 if errorlevel 1 goto :problem
 exit /b
 

@@ -27,7 +27,10 @@ import socket
 import sys
 import threading
 import time
+import urllib.request
+import webbrowser
 from contextlib import closing, suppress
+from http.client import HTTPException
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -592,6 +595,7 @@ def read_options(arguments=None):
     parser.add_argument("--model", default="model", help="the folder with the model")
     parser.add_argument("--host", default="127.0.0.1", help="0.0.0.0 lets phones on your network in")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--open", action="store_true", help="open the page, on the next port if this one is taken")
     parser.add_argument("--stages", type=int, default=3, help="how many workers share the model")
     parser.add_argument("--spares", type=int, default=1, help="how many workers wait")
     parser.add_argument("--workers", type=addresses, default=[], help="host:port,host:port in layer order")
@@ -607,6 +611,22 @@ def port_is_taken(port):
     return False
 
 
+def is_our_page(port):
+    with suppress(OSError, HTTPException):     # some other program, and perhaps not even a web page
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}", timeout=2) as page:
+            return b"<title>Pull the Plug" in page.read()
+    return False
+
+
+def find_port(port):
+    """The first port that nobody uses. Returns it, and whether our own app is running there already."""
+    while port_is_taken(port):
+        if is_our_page(port):
+            return port, True
+        port += 1
+    return port, False
+
+
 def worth_printing(record):
     """When a browser tab is closed, Python on Windows prints a long error about it. Nothing is wrong then."""
     return not (record.exc_info and isinstance(record.exc_info[1], ConnectionResetError))
@@ -615,11 +635,21 @@ def worth_printing(record):
 def main():
     options = read_options()
     logging.getLogger("asyncio").addFilter(worth_printing)
+    if options.open:
+        options.port, running = find_port(options.port)
+        # The page shows by itself that the model is still loading, so 2 seconds are enough.
+        opening = threading.Timer(0 if running else 2, webbrowser.open, [f"http://127.0.0.1:{options.port}"])
+        opening.start()
+        if running:
+            return print("The app is open already, in another window.")
     if port_is_taken(options.port):
         sys.exit(f"Something already uses port {options.port}. Try --port {options.port + 1}")
     demo = Demo(options)
     demo.start()
     print(f"Open http://127.0.0.1:{options.port} in a browser. Press Ctrl+C here to stop.", flush=True)
+    if options.workers and not options.spare_addresses:
+        print("WARNING: there is no spare. If one worker stops, the answer breaks off. "
+              "See --spare-addresses.", flush=True)
     if options.host != "127.0.0.1":
         print("On a phone, use this computer's own address instead of 127.0.0.1.\nWARNING: "
               "there is no password. Anyone on this network can ask and pull plugs.", flush=True)

@@ -14,12 +14,13 @@ import sys
 import threading
 import time
 from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from web.server import GONE, Demo, make_app, port_is_taken, read_options, worth_printing
+from web.server import GONE, Demo, find_port, make_app, port_is_taken, read_options, worth_printing
 from web.tasks import best_passages, cut
 
 ANSWER = ("A ceiling fan does not make the air colder. It moves the air over your skin, and "
@@ -985,6 +986,24 @@ def test_a_port_that_is_in_use_is_noticed():
         port = somebody.getsockname()[1]
         assert port_is_taken(port)
     assert not port_is_taken(port)
+
+
+@pytest.mark.parametrize("title, ours", [("Pull the Plug", True), ("Another app", False)])
+def test_start_bat_never_opens_another_app(title, ours):
+    """Another program may use our port. Then we take the next one. If it is our own app, we only show it."""
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(f"<title>{title}</title>".encode())
+
+    with HTTPServer(("127.0.0.1", 0), Page) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        found, running = find_port(port)
+        server.shutdown()
+    assert running == ours
+    assert found == port if ours else found > port
 
 
 def test_workers_on_other_laptops_cannot_be_pulled_from_here():
