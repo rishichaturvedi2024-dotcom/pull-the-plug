@@ -24,6 +24,8 @@ Of all measured runs that wrote text, 237 on Windows and 237 on Linux, **none wr
 
 These are medians of 3 runs. The three pauses with `follow` were between 0.15 and 0.28 s. On Linux the changes are 86%, 94%, 78%, 1.75 times and 59%. The raw data is in [`bench/results`](bench/results) and all charts are in [`bench/pictures`](bench/pictures).
 
+**A model three times as big** shows better what splitting is for. Qwen2.5-1.5B needs 6.3 GB in one program. Split over three workers, the largest program needs 1.9 GB (69% less), and the pause after a death is 0.20 s instead of 2.1 s with a replay (91% shorter). All 57 runs that finished wrote the right words. 3 of 66 broke off while workers were being started or replaced. I think the 17 GB of that computer were full, because the unsplit model was loaded next to the workers, but I haven't proved it. The same test on Linux was stopped before it finished.
+
 ## How it works
 
 ```mermaid

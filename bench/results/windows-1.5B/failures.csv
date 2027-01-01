@@ -1,0 +1,4 @@
+experiment,repeat,case,reason
+pause,0,method='auto' written=50,"RuntimeError: the spare did not get ready, it is behind by: None"
+pause,2,method='spare' written=300,IndexError: list index out of range
+pause,2,method='follow' written=300,"ValueError: stages 0 and 1 don't answer, so their layers are unknown"
