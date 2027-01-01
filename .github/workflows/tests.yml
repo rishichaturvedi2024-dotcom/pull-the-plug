@@ -41,4 +41,9 @@ jobs:
       - run: pip install -r requirements.txt playwright
       - run: playwright install --with-deps chromium
       - name: Click through the app
-        run: python -m pytest -q tests/test_browser.py
+        shell: bash
+        run: python -m pytest -q --tb=short tests/test_browser.py | tee browser.txt
+      - name: Say in a note which test failed, so that nobody has to read the whole log
+        if: failure()
+        shell: bash
+        run: echo "::error title=Browser tests::$(grep -E '^(FAILED|E  )' browser.txt | cut -c1-240 | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
