@@ -73,6 +73,7 @@ class Demo:
         self.log = []               # every event since the start. An event never changes its place.
         self.doing = None           # what in_background() is busy with
         self.lock = threading.Lock()
+        self.spare_lock = threading.Lock()      # only one thread may look for new spares
         self.where = {}             # stage -> address of the worker that has it now
         self.dead = []              # addresses of workers that died, see replace_spares()
         self.recoveries = 0         # during the present answer
@@ -103,6 +104,10 @@ class Demo:
                 event = {**event, "turn": self.turns[event.get("talk", 0)]}
         if event:
             self.log.append({"time": time.time(), **event})
+            if event["type"] == "recovered" and self.doing in ("answering", CHECKING):
+                # A new program needs many seconds to start. Begin now, or the next death has to
+                # wait. Not before the line above: the page must hear of the recovery first.
+                threading.Thread(target=self.replace_spares_early, daemon=True).start()
 
     def checked(self, event):
         """While we check an answer, the page only hears how far we are."""
@@ -344,17 +349,29 @@ class Demo:
             if len(self.answers) > MOST_ANSWERS:
                 del self.answers[next(iter(self.answers))]      # the oldest one
 
+    def replace_spares_early(self):
+        """While the answer goes on. If it fails, write() tries again at the end and reports it."""
+        with suppress(Exception):
+            self.replace_spares()
+
     def replace_spares(self):
-        """Start new spares for the ones that were used up, so the next demo has them too."""
+        """Start new spares for the ones that were used up."""
         if self.cluster is None:
             return                  # we cannot start programs on other laptops
+        with self.spare_lock:
+            self.fill_up_spares()
+
+    def fill_up_spares(self):
         spares = self.writer.spares
         with self.writer.lock:              # its own threads use this list as well
             # The writer keeps dead workers in it, because a laptop may come back. Ours will
             # not, and knocking on their doors would only make a recovery slower.
             spares[:] = [address for address in spares if address not in self.dead]
         # Now forget them, except for a worker that nobody has replaced yet.
-        self.dead = [address for address in self.dead if address in self.where.values()]
+        # One by one, because the coordinator may report the next death at this very moment.
+        for address in list(self.dead):
+            if address not in self.where.values():
+                self.is_alive(address)
         while len(spares) < self.options.spares:
             address = self.cluster.start_spare()
             self.is_alive(address)

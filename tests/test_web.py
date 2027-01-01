@@ -340,6 +340,8 @@ def test_pulling_a_plug(browser, demo):
     assert demo.where[1] != victim
     # The mark must come first: it shows where the answer was at that moment.
     after = types(demo.log)[types(demo.log).index("pulled"):]
+    assert after.index("spare") > after.index("recovered"), "first the old spare has to take over"
+    after.remove("spare")       # this one comes from another thread, in the middle of the words
     assert after[:4] == ["pulled", "dead", "recovered", "token"]
     assert "".join(tokens(demo.log)) == ANSWER
 
@@ -397,6 +399,41 @@ def test_an_answer_that_fails_does_not_block_the_next_one(browser, demo):
     wait_until(lambda: "error" in types(demo.log) and demo.doing is None)
     ask(browser, demo)
     finish(demo)
+
+
+def test_the_new_spare_is_ready_before_the_answer_ends(demo, browser):
+    """Starting a program takes many seconds. The next pulled plug should not have to wait for that."""
+    ask(browser, demo)
+    write(demo, 2)
+    for stage in (1, 2):
+        browser.post(f"/kill/{stage}")
+        write(demo, 1)
+        wait_until(lambda: [address for address in demo.writer.spares if address in demo.cluster.alive])
+        assert demo.doing == "answering"
+    new = [event["address"] for event in demo.log if event["type"] == "spare"]
+    assert len(new) == 2 and demo.where[2] == new[0], "the first new spare takes the second place"
+    finish(demo)
+    assert len([event for event in demo.log if event["type"] == "spare"]) == 2, "one for each death, and no more"
+
+
+def test_a_spare_that_does_not_start_disturbs_nobody(demo, browser):
+    """Perhaps the memory is full. At the end of the answer, we try once more."""
+    start, tries = demo.cluster.start_spare, []
+
+    def fail_once():
+        tries.append(len(tokens(demo.log)))
+        if len(tries) == 1:
+            raise RuntimeError("no room")
+        return start()
+
+    demo.cluster.start_spare = fail_once
+    ask(browser, demo)
+    browser.post("/kill/1")
+    write(demo, 2)
+    wait_until(lambda: tries)
+    finish(demo)
+    assert len(tries) == 2 and not [event for event in demo.log if event["type"] == "failed"]
+    assert len(demo.writer.spares) == 1
 
 
 def test_things_that_are_refused(browser, demo):
