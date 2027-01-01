@@ -8,6 +8,7 @@ changing how the page looks:
     python -m tests.test_web            # then open http://127.0.0.1:8001
     python -m tests.test_web try.db     # saves the answers, so you can kill it and start again
 """
+import logging
 import socket
 import sys
 import threading
