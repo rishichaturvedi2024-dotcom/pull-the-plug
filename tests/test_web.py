@@ -225,8 +225,11 @@ def browser(demo):
     return TestClient(make_app(demo), base_url=OURS)
 
 
-def wait_until(true, seconds=3.0):
-    """Other threads do the work, so give them a moment."""
+def wait_until(true, seconds=30.0):
+    """Other threads do the work, so give them a moment.
+
+    That is usually a few milliseconds. But every word is saved to the disk, and the disk of a
+    busy computer can stand still for 5 seconds. A real hang still fails, only later."""
     until = time.monotonic() + seconds
     while not true():
         assert time.monotonic() < until, "waited too long"

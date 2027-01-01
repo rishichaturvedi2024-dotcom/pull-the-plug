@@ -20,6 +20,8 @@ from playwright.sync_api import expect, sync_playwright  # noqa: E402
 from tests.test_web import ANSWER, OTHER_ANSWERS, PretendDemo, wait_until  # noqa: E402
 from web.server import make_app  # noqa: E402
 
+PATIENCE = 20_000       # milliseconds. The disk of a busy computer can stand still for 5 seconds
+expect.set_options(timeout=PATIENCE)
 SLEEP = "In a few sentences, why do we need sleep?"
 PAGES = ("chat", "use", "use/summarise", "use/translate", "use/notes", "use/rewrite", "use/three",
          "how", "results", "history")
@@ -85,7 +87,7 @@ def open_page(chrome):
 
     def open_it(app, address="", width=1440, height=900):
         page = chrome.new_page(viewport={"width": width, "height": height})
-        page.set_default_timeout(8000)
+        page.set_default_timeout(PATIENCE)
         page.on("pageerror", lambda error: problems.append(str(error)))
         page.goto(app.home + (f"#/{address}" if address else ""))
         expect(page.locator(".socket")).to_have_count(4)
