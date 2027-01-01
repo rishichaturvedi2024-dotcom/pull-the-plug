@@ -18,8 +18,11 @@ const where = () => {
   return { name: PAGES.some(([page]) => page === name) ? name : "chat", detail };
 };
 
+let openChat = null;    // the chat that was open last, so that "Chat" leads back to it
+
 function show() {
   const { name, detail } = where();
+  if (name === "chat") openChat = Number(detail) || null;
   const old = byId("page");
   const page = h("main", { class: "page", id: "page", tabindex: "-1" });       // a new one, so that nothing old is left in it
   old.replaceWith(page);
@@ -41,7 +44,7 @@ function show() {
 function drawMenu() {
   const { name, detail } = where();
   byId("menu").replaceChildren(...PAGES.map(([page, title]) =>
-    h("a", { href: `#/${page}`, "aria-label": title, "aria-current": page === name && "page" }, icon(page), h("span", {}, title))));
+    h("a", { href: page === "chat" && name !== "chat" && openChat ? `#/chat/${openChat}` : `#/${page}`, "aria-label": title, "aria-current": page === name && "page" }, icon(page), h("span", {}, title))));
   for (const link of byId("recent").querySelectorAll("a")) {
     link.toggleAttribute("aria-current", name === "chat" && link.hash === `#/chat/${detail}`);
   }
@@ -49,6 +52,7 @@ function drawMenu() {
 
 async function drawRecent() {
   const chats = await call("GET", "/chats").catch(() => []);
+  if (!chats.some((chat) => chat.number === openChat)) openChat = null;         // it was deleted
   byId("recent").replaceChildren(...chats.slice(0, 12).map((chat) =>
     h("li", {}, h("a", { href: `#/chat/${chat.number}`, title: chat.title.slice(0, 200) }, chat.title.slice(0, 60)))));
   drawMenu();

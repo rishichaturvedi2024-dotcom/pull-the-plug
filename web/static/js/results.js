@@ -4,6 +4,8 @@ import { attempt, call, drawing, h, skeleton } from "./tools.js";
 
 const NAMES = { restart: "Restart", replay: "Replay", auto: "Auto", follow: "Follow", spare: "Warm spare" };
 const two = (number) => number.toFixed(2);
+// A chart shrinks with the screen, and its letters too. So phones get a narrower drawing.
+const onPhone = () => matchMedia("(max-width: 760px)").matches;
 
 export async function showResults(page) {
   const inner = h("div", { class: "inner" }, h("h1", {}, "Results"), skeleton());
@@ -42,7 +44,8 @@ const table = (head, rows) => h("details", { class: "numbers" }, h("summary", {}
     h("tbody", {}, rows.map(([name, ...rest]) => h("tr", {}, h("th", { scope: "row" }, name), rest.map((each) => h("td", {}, each)))))));
 
 function pauseChart({ lengths, pauses }) {
-  const width = 720, height = 300, left = 44, right = 606, bottom = 262;
+  const [width, left, right, reach] = onPhone() ? [360, 34, 262, 15] : [720, 44, 606, 24];
+  const height = 300, bottom = 262;
   const most = Math.ceil(2 * Math.max(...pauses.flatMap((each) => each.seconds))) / 2;
   const x = (tokens) => left + (right - left) * tokens / lengths.at(-1);
   const y = (time) => bottom - (bottom - 14) * time / most;
@@ -58,8 +61,8 @@ function pauseChart({ lengths, pauses }) {
       <path class="line" d="M${seconds.map((time, i) => `${x(lengths[i])} ${y(time)}`).join("L")}"/>
       ${seconds.map((time, i) => `<circle class="dot" cx="${x(lengths[i])}" cy="${y(time)}" r="${method === "follow" ? 6 : 4.5}"/>`).join("")}
       <text x="${right + 14}" y="${at + 5}">${NAMES[method]}</text></g>`).join("")}
-    ${lengths.map((tokens, i) => `<rect class="hit" data-i="${i}" x="${x(tokens) - 24}" y="0" width="48" height="${bottom}"/>`).join("")}</svg>`);
-  const values = h("p", { class: "chart-values" }, "Point at the chart to see the seconds.");
+    ${lengths.map((tokens, i) => `<rect class="hit" data-i="${i}" x="${x(tokens) - reach}" y="0" width="${2 * reach}" height="${bottom}"/>`).join("")}</svg>`);
+  const values = h("p", { class: "chart-values" }, "Point at the chart or tap it to see the seconds.");
   for (const hit of chart.querySelectorAll(".hit")) {
     hit.onpointerenter = () => {
       const i = Number(hit.dataset.i);
@@ -73,11 +76,12 @@ function pauseChart({ lengths, pauses }) {
 }
 
 function bars(rows, most, unit) {
-  const left = 196, right = 640;
-  return h("figure", { class: "chart" }, drawing(`<svg viewBox="0 0 720 ${rows.length * 36 + 4}" role="img" aria-label="${rows.map((row) => `${row.name}: ${row.value.toFixed(1)} ${unit}`).join(". ")}">
-    ${rows.map((row, i) => `<text x="0" y="${i * 36 + 22}">${row.name}</text>
-      <rect class="bar ${row.ours ? "ours" : ""}" x="${left}" y="${i * 36 + 4}" width="${(right - left) * row.value / most}" height="25" rx="3"/>
-      <text x="${left + (right - left) * row.value / most + 10}" y="${i * 36 + 22}">${row.value.toFixed(1)} ${unit}</text>`).join("")}</svg>`));
+  // On phones the name stands above its bar.
+  const [width, left, right, step, down] = onPhone() ? [360, 0, 270, 58, 24] : [720, 196, 640, 36, 0];
+  return h("figure", { class: "chart" }, drawing(`<svg viewBox="0 0 ${width} ${rows.length * step + 4}" role="img" aria-label="${rows.map((row) => `${row.name}: ${row.value.toFixed(1)} ${unit}`).join(". ")}">
+    ${rows.map((row, i) => `<text x="0" y="${i * step + (down ? 18 : 22)}">${row.name}</text>
+      <rect class="bar ${row.ours ? "ours" : ""}" x="${left}" y="${i * step + 4 + down}" width="${(right - left) * row.value / most}" height="25" rx="3"/>
+      <text x="${left + (right - left) * row.value / most + 10}" y="${i * step + 22 + down}">${row.value.toFixed(1)} ${unit}</text>`).join("")}</svg>`));
 }
 
 const memoryChart = (models) => bars(models.flatMap(([name, { whole, split }]) => [

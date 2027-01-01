@@ -291,9 +291,12 @@ def test_workers_that_do_not_start_are_reported():
     unlucky = PretendDemo()
     unlucky.start_cluster = lambda: 1 / 0
     unlucky.start()
-    wait_until(lambda: types(unlucky.log) == ["loading", "error"])
+    wait_until(lambda: unlucky.never_started)
+    assert types(unlucky.log) == ["loading", "error"]
     browser = TestClient(make_app(unlucky), base_url=OURS)
-    assert browser.post("/ask", json={"question": "Why?"}).status_code == 409
+    reply = browser.post("/ask", json={"question": "Why?"})
+    assert reply.status_code == 409
+    assert "did not start" in reply.json()["problem"]       # and not "try again in a moment"
 
 
 def test_an_answer_reaches_the_page_word_by_word(browser, demo):

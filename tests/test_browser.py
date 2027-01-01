@@ -465,7 +465,7 @@ def test_history(app, page):
     page.get_by_role("button", name="Keep it").click()
     page.get_by_role("button", name="Delete About fans").click()
     page.get_by_role("button", name="Delete", exact=True).click()
-    expect(page.get_by_text("No chat begins with")).to_be_visible()
+    expect(page.get_by_text("No chat has")).to_be_visible()
     page.get_by_label("Find a chat").fill("")
     expect(page.locator(".chats li")).to_have_text(re.compile("About sleep"))
     expect(page.locator("#recent a")).to_have_text(["About sleep"])
@@ -477,6 +477,80 @@ def test_an_empty_history(app, open_page):
     page = open_page(app, "history")
     page.get_by_role("link", name="Start a chat").click()
     expect(page.locator(".welcome")).to_be_visible()
+
+
+def test_a_new_chat_invites_again(app, page):
+    """The pause of the last answer stays with that answer."""
+    ask(page)
+    app.write(3)
+    pull(page).click()
+    app.write(2)
+    expect(page.locator("#clock")).to_contain_text("1.42 s")
+    app.finish()
+    expect(page.locator("#status")).to_contain_text("was the pause")
+    page.get_by_role("link", name="New chat").click()
+    expect(page.locator("#status")).to_have_text("Ask something, then pull a plug")
+    expect(page.locator("#clock")).to_have_text("")
+
+
+def test_the_menu_leads_back_to_the_open_chat(app, page):
+    ask(page)
+    app.finish()
+    page.get_by_role("link", name="Results").click()
+    page.get_by_role("link", name="Chat", exact=True).click()
+    expect(page.locator(".asked-text")).to_have_text(SLEEP)
+
+
+def test_enter_while_an_answer_is_written_says_why_nothing_happens(app, page):
+    ask(page)
+    app.write(3)
+    expect(last_answer(page)).to_contain_text("essential")      # the page of the new chat is open
+    page.get_by_label("Your question").fill("And dreams?")
+    page.keyboard.press("Enter")
+    expect(page.locator("#composer-place .notice")).to_contain_text("Stop this answer first")
+    app.finish()
+    expect(page.locator("#composer-place .notice")).to_have_text("")
+    expect(page.get_by_label("Your question")).to_have_value("And dreams?")
+
+
+def test_the_example_never_replaces_your_own_text(app, open_page):
+    page = open_page(app, "use/summarise")
+    page.get_by_label("Your text").fill("My own words")
+    page.get_by_role("button", name="Fill in an example").click()
+    expect(page.locator(".form .notice")).to_contain_text("Empty the fields first")
+    expect(page.get_by_label("Your text")).to_have_value("My own words")
+
+
+def test_a_method_that_cannot_be_chosen_now_says_why(app, page):
+    ask(page)
+    app.write(2)
+    page.get_by_role("link", name="How it works").click()
+    page.get_by_label("Replay").click(force=True)       # a person can press it, so press it
+    expect(page.get_by_text("Still answering")).to_be_visible()
+    expect(page.locator("input[value=follow]")).to_be_checked()
+    app.finish()
+
+
+def test_workers_that_do_not_start(tmp_path, chrome):
+    app = App(str(tmp_path / "broken.db"))
+    app.demo.start_cluster = lambda: 1 / 0
+    page = chrome.new_page()
+    page.goto(app.start().home)
+    expect(page.locator("#wall-notice")).to_contain_text("division by zero")        # the cause ...
+    expect(page.locator("#wall-notice")).to_contain_text("start it again")          # ... and what to do
+    page.close()
+    app.stop()
+
+
+def test_a_phone_can_read_the_charts_and_see_the_spare(app, open_page):
+    page = open_page(app, "results", width=390, height=844)
+    expect(page.locator(".chart")).to_have_count(3)
+    for chart in page.locator(".chart svg").all():
+        assert chart.evaluate("(svg) => 15 * svg.clientWidth / svg.viewBox.baseVal.width") > 14
+    page.goto(app.home + "#/how")
+    for _ in range(3):
+        page.get_by_role("button", name="Next").click()
+    expect(page.locator(".scene .spare .box")).to_be_in_viewport(ratio=0.95)
 
 
 @pytest.mark.parametrize("width, height", [(1440, 900), (1280, 640), (900, 700), (390, 844), (360, 640)])

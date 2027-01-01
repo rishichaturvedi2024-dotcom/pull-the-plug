@@ -122,12 +122,15 @@ function drawTools(turn, place, live) {
     }
     setTimeout(() => { copy.lastChild.textContent = "Copy"; }, 2000);
   };
-  const check = h("button", { class: "quiet", type: "button", title: "Writes the same answer again and compares every word" },
+  // After a pulled plug, "the same words" is a claim. This button is the proof, so it stands out.
+  const prove = turn.marks.length > 0 && turn.same === null && !picture.check;
+  const check = h("button", { class: prove ? "button second" : "quiet", type: "button", title: "Writes the same answer again and compares every word" },
     icon("again"), "Check the words");
   check.onclick = () => attempt(notice, () => call("POST", `/check/${turn.number}`));
   place.replaceChildren(
     ...(turn.words ? [copy] : []),
     ...(turn.done && turn.tokens ? [check] : []),
+    ...(turn.done && turn.tokens && prove ? [h("span", { class: "why" }, "Writes the answer once more and compares every word.")] : []),
     ...[verdict(turn)].filter(Boolean), notice);
 }
 
@@ -172,6 +175,7 @@ function addNewTurns() {
 
 // ---- The box to type in
 
+const WAIT = "Stop this answer first, or wait until it is finished.";
 let box, button, notice;
 
 function drawComposer() {
@@ -188,7 +192,8 @@ function drawComposer() {
     // isComposing: Enter also ends a word in Hindi or Japanese keyboards.
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     event.preventDefault();
-    if (!canStop()) form.requestSubmit();
+    if (canStop()) notice.textContent = WAIT;
+    else form.requestSubmit();
   };
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -212,6 +217,7 @@ const canStop = () => isBusy();
 function drawButton() {
   button.textContent = canStop() ? "Stop" : "Send";
   button.setAttribute("aria-disabled", String(!canStop() && !picture.free));
+  if (!canStop() && notice.textContent === WAIT) notice.textContent = "";
 }
 
 async function send(question) {

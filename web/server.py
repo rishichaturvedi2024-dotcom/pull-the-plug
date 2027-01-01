@@ -73,6 +73,7 @@ class Demo:
         self.connection = None      # (workers, spares) of the last writer, see reconnect()
         self.next_chat = None       # the chat that the next question belongs to
         self.turns = []             # the numbers of the turns that are being written, or were last
+        self.never_started = False  # the workers did not come up, so nothing can be asked
         self.stopping = False       # somebody pressed Stop
         self.again = None           # the tokens that we got so far while checking an answer
 
@@ -170,6 +171,8 @@ class Demo:
     def in_background(self, doing, job, *details):
         """Run a slow job in its own thread. There is never more than one."""
         with self.lock:
+            if self.never_started:
+                raise Refused("The workers did not start. Close the program in the terminal and start it again.")
             if self.doing:
                 raise Refused(f"Still {self.doing}. Try again in a moment.")
             self.doing = doing
@@ -183,6 +186,8 @@ class Demo:
             if self.writer or self.connection:      # if the start went wrong, we stay busy for ever
                 self.doing = None
                 self.happened({"type": "free"})
+            else:
+                self.never_started = True
 
         threading.Thread(target=work, daemon=True).start()
 

@@ -5,7 +5,7 @@ import { attempt, call, h, icon, many, skeleton } from "./tools.js";
 export async function showHistory(page) {
   const notice = h("p", { class: "notice", role: "alert", style: "margin-top: 12px" });
   const list = h("div", {}, skeleton());
-  const search = h("input", { type: "search", placeholder: "Find a chat", "aria-label": "Find a chat" });
+  const search = h("input", { type: "search", placeholder: "Find a chat", "aria-label": "Find a chat", hidden: true });
   page.append(h("div", { class: "inner" }, h("h1", {}, "History"),
     h("p", { class: "lead" }, "Every chat is saved in one file on this computer, word by word. Even if the whole program is killed, the answer goes on when it starts again."),
     h("div", { class: "field search" }, search), notice, list));
@@ -17,7 +17,7 @@ export async function showHistory(page) {
     search.hidden = !chats.length;
     if (!chats.length) return list.replaceChildren(h("div", { class: "empty" }, h("h2", {}, "No chats yet"),
       h("p", {}, "Ask the model something, and it will be here, with a mark at every place where you pulled a plug."), h("a", { class: "button", href: "#/chat" }, "Start a chat")));
-    if (!found.length) return list.replaceChildren(h("p", { class: "lead" }, `No chat begins with “${search.value.trim()}”. Try another word from its first question.`));
+    if (!found.length) return list.replaceChildren(h("p", { class: "lead" }, `No chat has “${search.value.trim()}” in its name. Try another word from its first question.`));
     const days = Map.groupBy ? Map.groupBy(found, (chat) => day(chat.started)) : group(found);
     list.replaceChildren(...[...days].map(([name, some]) => h("section", { class: "day" }, h("h2", {}, name),
       h("ul", { class: "chats" }, some.map((chat) => row(chat, notice, async () => {

@@ -13,6 +13,7 @@ export function startWall() {
     drawSockets();
     events.forEach(readOut);
   });
+  addEventListener("hashchange", drawNews);
   setInterval(tick, 100);
 }
 
@@ -20,14 +21,20 @@ export const METHOD_NAMES = { follow: "Follow", auto: "Auto", replay: "Replay", 
 
 // ---- The news on top
 
+/** An empty chat invites you again. The pause of the last answer belongs to the chat before it. */
+const isNewChat = () => picture.phase === "finished" && picture.free && ["", "#/", "#/chat"].includes(location.hash);
+
 function drawNews() {
   byId("status").textContent = statusText();
   const last = picture.pauses.at(-1);
-  const showPause = last && ["writing", "checking", "finished", "reading"].includes(picture.phase);
+  const showPause = last && !isNewChat() && ["writing", "checking", "finished", "reading"].includes(picture.phase);
   byId("clock").textContent = showPause ? `${last.seconds.total.toFixed(2)} s` : "";
   byId("method-now").replaceChildren(
     ...(picture.sockets.length && picture.phase !== "loading"
       ? [`Method: ${METHOD_NAMES[picture.method]}. `, h("a", { href: "#/how" }, "Change it")] : []));
+  if (picture.phase === "broken") {
+    byId("wall-notice").textContent = `${picture.problem} Close the program in the terminal and start it again.`;
+  }
   tick();
 }
 
@@ -48,7 +55,7 @@ function statusText() {
     case "stopped": return `${workerName(lost)} is unplugged. Its replacement is catching up.`;
     case "checking": return picture.pauses.length ? "pause, and the check goes on" : "Writing the same answer again";
   }
-  if (picture.pauses.length) {
+  if (picture.pauses.length && !isNewChat()) {
     const what = picture.phase === "finished" ? "was the pause. The answer is complete." : "pause, and it goes on.";
     return picture.pauses.length > 1 ? `was the last of ${inWords(picture.pauses.length)} pauses` : what;
   }
@@ -57,7 +64,7 @@ function statusText() {
   const down = picture.sockets.find((socket) => socket.state === "dead" && socket.stage !== null);
   if (down) return `${workerName(down.stage)} is gone. The next question brings a replacement.`;
   if (!picture.canPull) return "The workers run on other computers, so pull the plug there";
-  return picture.phase === "finished" ? "Finished. Pull one next time." : "Ask something, then pull a plug";
+  return picture.phase === "finished" && !isNewChat() ? "Finished. Pull one next time." : "Ask something, then pull a plug";
 }
 
 /** For people who cannot see the plugs. */
@@ -164,11 +171,11 @@ function drawCords() {
     // Drawing the same thing again would make the running dots jump back to their start.
     if (cord.fallen === fallen[i]) return;
     cord.fallen = fallen[i];
-    cord.innerHTML = oneCord(fallen[i]);
+    cord.innerHTML = oneCord(fallen[i], i === 0);
   });
 }
 
-function oneCord(fall) {
+function oneCord(fall, first) {
   const between = (a, b) => a + (b - a) * fall;
   const x = between(IN.x, OUT.x), y = between(IN.y, OUT.y), turn = between(IN.turn, OUT.turn);
   // The direction in which the cable leaves the plug.
@@ -180,7 +187,7 @@ function oneCord(fall) {
   const line = `M${tail.x} ${tail.y} C${tail.x + away.x * bend} ${tail.y + away.y * bend} ` +
     `${LONG_CABLE + between(34, 4)} ${between(108, 30)} ${LONG_CABLE} ${end}`;
   return `<path class="cable" d="${line}"/><path class="core" d="${line}"/><path class="flow" d="${line}"/>
-    <path class="flow" d="M${LONG_CABLE} 0 V124"/>
+    <path class="flow" d="M${LONG_CABLE} ${first ? 106 : 0} V124"/>
     <g transform="translate(${x} ${y}) rotate(${turn})"><g class="plug">${plug(fall)}</g></g>`;
 }
 

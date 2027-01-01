@@ -5,7 +5,8 @@ import { attempt, call, drawing, h, workerName } from "./tools.js";
 import { onChange, picture } from "./live.js";
 import { explainPause } from "./text.js";
 
-// What each step of the film shows. `on` lists the parts that are not faded.
+// What each step of the film shows. `on` lists the parts that are not faded. A phone shows only
+// a part of the picture, and `from` is where that part begins.
 const STEPS = [
   { title: "One model, cut into three", on: "w1 w2 w3",
     text: "A language model is a stack of layers. This one has 24. Each worker program loads eight of them from the disk, so no program needs room for the whole model." },
@@ -13,11 +14,11 @@ const STEPS = [
     text: "The coordinator turns your question into numbers and sends them through worker 1, 2 and 3. What comes out at the end is the next word. Then the round starts again with that word." },
   { title: "The workers remember, the coordinator keeps a log", on: "w1 w2 w3 wires c memory log",
     text: "A worker keeps notes about every word it has read. They are big, and they die with the program. So the coordinator writes down everything that it sends. That log is small, and the notes can be made again from it." },
-  { title: "The spare reads along", on: "w1 w2 w3 wires c memory log spare read",
+  { title: "The spare reads along", on: "w1 w2 w3 wires c memory log spare read", from: 720,
     text: "A fourth program has the same layers as worker 2. It reads worker 2's part of the log in small batches, in the background. So it knows nearly everything that worker 2 knows." },
-  { title: "Somebody pulls the plug", on: "w1 w3 c memory log spare read dead",
+  { title: "Somebody pulls the plug", on: "w1 w3 c memory log spare read dead", from: 196,
     text: "Worker 2 is gone in the middle of a sentence. Its connection breaks, and the coordinator notices that at once. If a worker only freezes, it takes one second without an answer to a \"Are you there?\"." },
-  { title: "The spare takes over", on: "w1 w3 wires2 c memory log spare read packet2",
+  { title: "The spare takes over", on: "w1 w3 wires2 c memory log spare read packet2", from: 196,
     text: "It reads the last few words that it has missed, and takes the empty place. The next word comes out as if nothing had happened. It is the same word, because the notes are the same." },
 ];
 
@@ -46,7 +47,8 @@ export function showHow(page) {
     h("section", { class: "section" }, h("h2", {}, "Choose the method"),
       h("p", {}, "All of them end with the same words. They differ in how long you wait, and in what being prepared costs. " +
         "The times are measured pauses, 300 tokens into an answer."), methods, notice)));
-  film.onkeydown = (event) => {
+  page.onkeydown = (event) => {
+    if (event.target.type === "radio") return;          // there, the arrows choose a method
     if (event.key === "ArrowRight") go(step + 1);
     if (event.key === "ArrowLeft") go(step - 1);
   };
@@ -67,7 +69,7 @@ function go(to) {
 }
 
 function drawFilm() {
-  const { title, text, on } = STEPS[step];
+  const { title, text, on, from = 0 } = STEPS[step];
   if (!film.firstChild) {
     const back = h("button", { class: "button second", type: "button", onclick: () => go(step - 1) }, "Back");
     const next = h("button", { class: "button", type: "button", onclick: () => go(step === STEPS.length - 1 ? 0 : step + 1) });
@@ -81,6 +83,7 @@ function drawFilm() {
   const [back, next] = film.querySelectorAll(".button");
   back.setAttribute("aria-disabled", String(step === 0));
   next.textContent = step === STEPS.length - 1 ? "Start again" : "Next";
+  film.scrollLeft = from / 720 * film.querySelector(".scene").clientWidth;
   const wanted = new Set(on.split(" "));
   for (const part of film.querySelectorAll("[data-part]")) {
     part.classList.toggle("hidden", !part.dataset.part.split(" ").some((name) => wanted.has(name)));
@@ -89,6 +92,10 @@ function drawFilm() {
 
 // The picture of the film. Every part has a name, and a step lists the ones it needs.
 function scene() {
+  // Somebody who asked for less motion gets the same dot, standing still on the wire.
+  const packet = (part, [x, y], path) => (matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? `<circle class="packet" data-part="${part}" r="8" cx="${x}" cy="${y}"/>`
+    : `<circle class="packet" data-part="${part}" r="8"><animateMotion dur="3.2s" repeatCount="indefinite" path="${path}"/></circle>`);
   const worker = (x, n, first) => `
     <g data-part="w${n}"><rect class="box" x="${x}" y="40" width="132" height="120" rx="9"/>
       <text x="${x + 14}" y="66">Worker ${n}</text>
@@ -111,8 +118,8 @@ function scene() {
       ${[0, 1].map((i) => `<path class="wire" style="stroke-width:2" d="M662 ${84 + i * 14}h26"/>`).join("")}</g></g>
     <g data-part="read"><path class="wire" stroke-dasharray="2 9" d="M418 284H612Q638 284 638 258V166"/><text class="small" x="470" y="304">reads the log</text></g>
     <g data-part="wires2"><path class="wire" d="M96 38V24Q96 12 110 12H622Q638 12 638 26V38M574 100H518M448 162V194M176 232H98Q80 232 80 214V164"/></g>
-    <circle class="packet" data-part="packet" r="8"><animateMotion dur="3.2s" repeatCount="indefinite" path="M164 100H540V200Q540 232 508 232H98Q80 232 80 214V164V100H164"/></circle>
-    <circle class="packet" data-part="packet2" r="8"><animateMotion dur="3.2s" repeatCount="indefinite" path="M80 232V100H96V12H638V100H448V232H80"/></circle></svg>`);
+    ${packet("packet", [184, 100], "M164 100H540V200Q540 232 508 232H98Q80 232 80 214V164V100H164")}
+    ${packet("packet2", [448, 178], "M80 232V100H96V12H638V100H448V232H80")}</svg>`);
 }
 
 function drawLast() {
@@ -132,7 +139,8 @@ function drawLast() {
 function drawMethods() {
   for (const radio of radios) {
     radio.checked = radio.value === picture.method;
-    radio.disabled = !picture.free || (picture.several && !["follow", "auto", "replay"].includes(radio.value));
+    // Not "disabled": it stays reachable, and the server's answer says why it can't be chosen now.
+    radio.setAttribute("aria-disabled", String(!picture.free || (picture.several && !["follow", "auto", "replay"].includes(radio.value))));
   }
 }
 

@@ -21,7 +21,7 @@ const USES = {
     icon: "summarise", title: "Summarise a text", short: "The main points of a long text, in the length you want.",
     button: "Summarise", about: "Check names and numbers against your text, because a small model mixes them up.", fields: [
       { name: "text", label: "Your text", rows: 9, longest: 6000, example: STORY },
-      { name: "style", label: "How long", choices: [["points", "Three points"], ["sentence", "One sentence"], ["simple", "For a ten-year-old"]] }],
+      { name: "style", label: "How long", choices: [["points", "Main points"], ["sentence", "One sentence"], ["simple", "For a ten-year-old"]] }],
   },
   translate: {
     icon: "translate", title: "Translate", short: "Into thirteen languages that this model was trained for.",
@@ -31,7 +31,7 @@ const USES = {
     about: "Check the result. This is a small model, and in one test it turned water into coffee.",
   },
   notes: {
-    icon: "notes", title: "Ask your notes", short: "Put in your lecture notes and ask about them. They never leave this computer.",
+    icon: "notes", title: "Ask your notes", short: "Put in your lecture notes and ask about them. They stay on the computer that runs the model.",
     button: "Ask my notes", fields: [
       { name: "notes", label: "Your notes", rows: 10, longest: 300000, example: NOTES, file: true },
       { name: "question", label: "Your question", example: "When is the exam, and what should I bring?", line: true, longest: 500 }],
@@ -69,7 +69,11 @@ export function showUse(page, name) {
   const fields = use.fields.map(makeField);
   const button = h("button", { class: "button", type: "submit" }, use.button);
   const example = h("button", { class: "button second", type: "button" }, "Fill in an example");
-  example.onclick = () => { for (const field of fields) field.fill(); };
+  example.onclick = () => {
+    const typed = fields.some((field) => field.typed?.());
+    notice.textContent = typed ? "The example would replace your own text. Empty the fields first." : "";
+    if (!typed) for (const field of fields) field.fill();
+  };
   const form = h("form", { class: "form" }, fields.map((field) => field.element), notice, h("div", { class: "row" }, button, example));
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -100,7 +104,7 @@ function makeField(field) {
   input.oninput();
   const set = (text) => { input.value = text; input.oninput(); };
   const element = h("div", {}, h("label", { class: "field" }, h("span", {}, field.label), input), count, field.file && openFile(set));
-  return { element, fill: () => set(field.example) };
+  return { element, fill: () => set(field.example), typed: () => input.value.trim() && input.value !== field.example };
 }
 
 function openFile(set) {
