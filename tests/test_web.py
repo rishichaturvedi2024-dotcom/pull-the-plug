@@ -177,13 +177,18 @@ class FakeLine(FakeCoordinator):
         for talk, entry in enumerate(entries):
             self.tell("question", text=entry["question"], tokens=30, talk=talk)
         answers = [pieces(entry["question"]) for entry in entries]
-        for n in range(1, max(len(answer) for answer in answers) + 1):
-            for talk, (entry, answer) in enumerate(zip(entries, answers)):
-                if len(entry["tokens"]) < n <= len(answer):
-                    self.one_word(entry, n, answer[n - 1], talk=talk)
-                    yield talk, answer[n - 1]
-                if n == len(answer):
-                    self.finish(entry, n, talk=talk)
+        unfinished = dict(enumerate(entries))
+        try:
+            for n in range(1, max(len(answer) for answer in answers) + 1):
+                for talk, (entry, answer) in enumerate(zip(entries, answers)):
+                    if len(entry["tokens"]) < n <= len(answer):
+                        self.one_word(entry, n, answer[n - 1], talk=talk)
+                        yield talk, answer[n - 1]
+                    if n == len(answer):
+                        self.finish(unfinished.pop(talk), n, talk=talk)
+        except GeneratorExit:               # the real one finishes the others as well if it is stopped
+            for talk, entry in unfinished.items():
+                self.finish(entry, n, talk=talk)
 
 
 def pieces(question):

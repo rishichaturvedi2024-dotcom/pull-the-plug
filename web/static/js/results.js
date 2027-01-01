@@ -3,6 +3,7 @@
 import { attempt, call, drawing, h, skeleton } from "./tools.js";
 
 const NAMES = { restart: "Restart", replay: "Replay", auto: "Auto", follow: "Follow", spare: "Warm spare" };
+const day = (date) => new Date(date.slice(0, 10)).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const two = (number) => number.toFixed(2);
 // A chart shrinks with the screen, and its letters too. So phones get a narrower drawing.
 const onPhone = () => matchMedia("(max-width: 760px)").matches;
@@ -32,9 +33,9 @@ export async function showResults(page) {
       h("li", {}, `All programs together need more memory: ${small.memory.split.total.toFixed(1)} GB instead of ${small.memory.whole.total.toFixed(1)} GB.`),
       h("li", {}, `Being prepared costs ${small.traffic.follow.toFixed(1)} KB of traffic for every token. Copying the notes of the worker would cost ${small.traffic.spare.toFixed(1)} KB.`),
       h("li", {}, `With the 1.5B model, ${data.broke_off.big} of ${data.broke_off.big_runs} runs broke off on the test computer. I suspect that it ran out of memory, but I have not proved it.`))),
-    section("How it was measured", `On a GitHub test computer with ${data.machine.system}, ${data.machine.real_cores} real cores and ${Math.round(data.machine.ram_gb)} GB of memory, on ${data.machine.date.slice(0, 10)}. ` +
+    section("How it was measured", `On a GitHub test computer with ${data.machine.system}, ${data.machine.real_cores} real cores and ${Math.round(data.machine.ram_gb)} GB of memory, on ${day(data.machine.date)}. ` +
       "The numbers are medians. Your computer will give others, and bench/run.py measures them.",
-      h("p", { style: "margin-top: 12px" }, h("a", { href: "https://github.com/rishichaturvedi2024-dotcom/pull-the-plug/tree/main/bench", rel: "noopener" }, "See every single run on GitHub"))));
+      h("a", { class: "alone", href: "https://github.com/rishichaturvedi2024-dotcom/pull-the-plug/tree/main/bench", rel: "noopener" }, "See every single run on GitHub")));
 }
 
 const section = (title, text, ...children) => h("section", { class: "section" }, h("h2", {}, title), text && h("p", {}, text), children);

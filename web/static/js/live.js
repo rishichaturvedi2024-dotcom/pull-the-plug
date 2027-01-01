@@ -189,7 +189,8 @@ const changes = {
     if (!unfinished().length) picture.phase = "finished";
   },
   stopped(event) {
-    for (const number of event.turns) if (picture.turns.has(number)) picture.turns.get(number).stopped = !picture.check;
+    // Of several answers, some may have been complete already. Those were not stopped.
+    for (const turn of currentTurns()) turn.stopped = !turn.done;
     endCheck();
   },
   compared(event) {
