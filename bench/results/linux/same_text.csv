@@ -17,4 +17,3 @@ repeat,question,method,kill_at,tokens,difference_before,difference_after,smalles
 2,Write Python code to reverse a list.,restart,7,32,0.0,3.98e-05,0.072876,1
 2,Say good morning in Hindi and Arabic.,replay,15,32,0.0,2.19e-05,0.0903702,1
 2,How fast is 60 km in 45 minutes?,spare,8,32,0.0,0.0,0.02808,1
-

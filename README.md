@@ -14,15 +14,15 @@ Qwen2.5-0.5B-Instruct on a Windows computer without a graphics card. One of thre
 
 | | This project | Compared with | Change |
 | --- | --- | --- | --- |
-| Pause after a worker dies | 0.11 s | 0.78 s when the spare first has to replay everything | **86% shorter** |
-| | | 2.01 s when everything restarts | **95% shorter** |
+| Pause after a worker dies | 0.16 s | 0.94 s when the new worker first has to replay everything | **83% shorter** |
+| | | 2.46 s when everything restarts | **94% shorter** |
 | Extra traffic to keep a spare ready | 3.6 KB per token | 16.7 KB when the worker's memory is copied | **78% less** |
-| Speed with 6 conversations | 15.5 tokens per second | 7.6 when the same workers take one at a time | **2 times as fast** |
+| Speed with 6 conversations | 14.9 tokens per second | 8.3 when the same workers take one at a time | **1.8 times as fast** |
 | Memory of the largest program | 0.89 GB | 2.35 GB for the whole model in one program | **62% less** |
 
 Of all measured runs that wrote text, 237 on Windows and 237 on Linux, **none wrote a different word** than the original library does without any failure.
 
-These are medians of 3 runs. One of the three pauses with a spare was 0.63 s, because the spare was busy at that moment. The Linux numbers are similar. The raw data is in [`bench/results`](bench/results) and all charts are in [`bench/pictures`](bench/pictures).
+These are medians of 3 runs. The three pauses with `follow` were between 0.15 and 0.28 s. On Linux the changes are 86%, 94%, 78%, 1.75 times and 59%. The raw data is in [`bench/results`](bench/results) and all charts are in [`bench/pictures`](bench/pictures).
 
 ## How it works
 
@@ -112,7 +112,7 @@ python -m bench.charts bench/results/windows
 - This small model fits into one computer, and there you don't need to split it. Splitting is for models that don't fit. I used a small one so that hundreds of runs are possible.
 - All programs together need 43% more memory than the library, because each one loads PyTorch.
 - For the speed test, each program could use one processor core, as if it were a laptop of its own. So the split model had more cores in total. It makes a single answer no faster.
-- On a slow network it gets slow: with 50 ms delay each way, a token takes 3.3 times as long.
+- On a slow network it gets slow: with 50 ms delay each way, a token takes 3.5 times as long.
 - The words stay the same because the most likely token always wins. The scores themselves change by up to 0.00005 after a recovery, since reading many tokens at once rounds differently. In these runs the best token was always at least 0.028 ahead. In theory, a closer tie could go the other way.
 - There is no password and no encryption. Use it only in a network you trust.
 - If the computer with the diary is lost for good, unfinished answers are lost too.
