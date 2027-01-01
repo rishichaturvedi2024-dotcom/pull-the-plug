@@ -113,6 +113,13 @@ def pull(page, worker=2):
     return page.get_by_role("button", name=f"Pull the plug on worker {worker}")
 
 
+def unplug(page, worker=2):
+    """Pull the plug and wait until the server knows. A click comes back at once, and on a
+    busy computer the answer could be complete before the plug is out."""
+    with page.expect_response("**/kill/*"):
+        pull(page, worker).click()
+
+
 def last_answer(page):
     return page.locator(".answer").last
 
@@ -250,7 +257,7 @@ def test_pulling_a_plug(app, page):
     ask(page)
     app.write(6)
     expect(last_answer(page)).to_contain_text("physical")
-    pull(page).click()
+    unplug(page)
     expect(page.locator("#status")).to_contain_text("Worker 2 is unplugged")
     app.write(3)
     expect(page.locator(".pull")).to_contain_text("The spare took over from worker 2")
@@ -280,7 +287,7 @@ def test_two_plugs_in_one_answer(app, page):
     for worker, words in ((1, "is"), (3, "our")):
         app.write(3)
         expect(last_answer(page)).to_contain_text(words)
-        pull(page, worker).click()
+        unplug(page, worker)
         app.write(1)
         expect(page.locator(".pull").last).to_contain_text(f"worker {worker}")
     app.finish()
@@ -303,12 +310,12 @@ def test_checking_the_words(app, page, honest):
 def test_a_check_with_a_pulled_plug_says_so(app, page):
     ask(page)
     app.write(3)
-    pull(page).click()
+    unplug(page)
     app.finish()
     page.get_by_role("button", name="Check the words").click()
     app.write(4)
     expect(page.locator(".verdict")).to_contain_text("4 of")
-    pull(page, 3).click()
+    unplug(page, 3)
     app.finish()
     expect(page.locator(".verdict")).to_contain_text("both answers were interrupted")
 
@@ -409,7 +416,7 @@ def test_a_use_case_keeps_its_title_and_marks_after_a_crash(app, open_page):
     page.get_by_role("button", name="Translate", exact=True).click()
     app.write(4)
     expect(last_answer(page)).to_contain_text("does")
-    pull(page).click()
+    unplug(page)
     app.write(2)
     expect(page.locator(".pull")).to_have_count(1)
     app.stop()
@@ -480,7 +487,7 @@ def test_three_at_once(app, open_page):
     expect(page.locator(".three article")).to_have_count(3)
     app.write(12)
     expect(page.locator(".three .answer").last).to_contain_text("A language model is")
-    pull(page).click()
+    unplug(page)
     app.finish()
     answers = [re.sub(r"\s+", " ", OTHER_ANSWERS[question]) for question in OTHER_ANSWERS]
     expect(page.locator(".three .answer")).to_have_text(answers)
@@ -639,7 +646,7 @@ def test_a_check_waits_for_the_new_spare(app, page):
     app.demo.cluster.start_spare = lambda: (gate.wait(20), start())[1]
     ask(page)
     app.write(3)
-    pull(page).click()
+    unplug(page)
     app.demo.may_write.release(10_000)
     expect(page.locator("#status")).to_contain_text("The answer is complete")
     page.get_by_role("button", name="Check the words").click()
@@ -654,7 +661,7 @@ def test_a_waiting_check_can_be_refused(app, page):
     app.demo.cluster.start_spare = lambda: (gate.wait(20), start())[1]
     ask(page)
     app.write(3)
-    pull(page).click()
+    unplug(page)
     app.demo.may_write.release(10_000)
     expect(page.locator("#status")).to_contain_text("The answer is complete")
     page.get_by_role("button", name="Check the words").click()
@@ -670,7 +677,7 @@ def test_a_new_chat_invites_again(app, page):
     """The pause of the last answer stays with that answer."""
     ask(page)
     app.write(3)
-    pull(page).click()
+    unplug(page)
     app.write(2)
     expect(page.locator("#clock")).to_contain_text("1.42 s")
     app.finish()
