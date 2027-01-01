@@ -17,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from web.server import Demo, make_app, port_is_taken, read_options
+from web.server import Demo, make_app, port_is_taken, read_options, worth_printing
 
 ANSWER = ("A ceiling fan does not make the air colder. It moves the air over your skin, and "
           "moving air carries away the warm, damp layer that sits around your body. Sweat then "
@@ -577,3 +577,14 @@ def watch():
 
 if __name__ == "__main__":
     watch()
+
+
+def test_a_closed_tab_prints_no_error_but_real_problems_do(caplog):
+    log = logging.getLogger("asyncio")
+    log.addFilter(worth_printing)
+    try:
+        log.error("closed tab", exc_info=ConnectionResetError())
+        log.error("real problem", exc_info=ValueError())
+    finally:
+        log.removeFilter(worth_printing)
+    assert [record.message for record in caplog.records] == ["real problem"]

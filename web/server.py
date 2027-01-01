@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import gc
 import ipaddress
+import logging
 import socket
 import sys
 import threading
@@ -37,7 +38,7 @@ from fastapi.staticfiles import StaticFiles
 from plug.diary import Diary
 
 HERE = Path(__file__).parent
-LONGEST_ANSWER = 96         # tokens: long enough to pull a plug, and three answers still fit
+LONGEST_ANSWER = 1000       # tokens. Most answers end by themselves much earlier
 METHODS_FOR_SEVERAL = ("follow", "auto", "replay")      # what a Line can do
 
 
@@ -374,8 +375,14 @@ def port_is_taken(port):
     return False
 
 
+def worth_printing(record):
+    """When a browser tab is closed, Python on Windows prints a long error about it. Nothing is wrong then."""
+    return not (record.exc_info and isinstance(record.exc_info[1], ConnectionResetError))
+
+
 def main():
     options = read_options()
+    logging.getLogger("asyncio").addFilter(worth_printing)
     if port_is_taken(options.port):
         sys.exit(f"Something already uses port {options.port}. Try --port {options.port + 1}")
     demo = Demo(options)
