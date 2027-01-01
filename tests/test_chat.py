@@ -260,7 +260,9 @@ def test_a_database_from_before_there_were_chats(tmp_path):
         with Diary(tmp_path / "old.db") as diary:
             assert diary.chats()[0]["title"] == "Old?"
             assert diary.chat(4)[0]["ids"] == [1, 2]
-            diary.begin("New?", [1], 5, True, chat=4)
+            assert diary.turn(4)["model"] is None       # nobody knows any more
+            new = diary.begin("New?", [1], 5, True, chat=4, model="ours")
+            assert diary.turn(new)["model"] == "ours"
     with Diary(tmp_path / "old.db") as diary:
         assert len(diary.chat(4)) == 3
 

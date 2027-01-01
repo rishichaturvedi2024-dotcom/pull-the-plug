@@ -158,7 +158,8 @@ def test_text_and_a_second_look(tmp_path):
         diary.write(number, 8, "cause é🌍")
     with Diary(file) as diary:
         assert diary.unfinished() == [{"number": number, "question": "Why?", "ids": [1, 2], "tokens": [7, 8],
-                                       "words": "Because é🌍", "max_new": 9, "stop": True}]
+                                       "words": "Because é🌍", "max_new": 9, "stop": True,
+                                       "model": None}]
         assert diary.history()[0]["finished"] is None
         diary.finish(number)
         assert diary.unfinished() == [] and diary.history()[0]["words"] == "Because é🌍"
@@ -178,6 +179,23 @@ def test_two_programs_with_one_diary(tmp_path):
         with pytest.raises(sqlite3.IntegrityError):
             first.write(number, 7)
         assert second.history()[0]["tokens"] == [5, 6]
+
+
+def test_a_locked_old_database_is_an_error(tmp_path, monkeypatch):
+    """If a new column can't be added, say so now. Later it would be missing without a reason."""
+    path, connect = tmp_path / "diary.db", sqlite3.connect
+    Diary(path).close()
+    other = connect(path, isolation_level=None)
+    other.execute("ALTER TABLE conversations DROP COLUMN model")
+    other.execute("BEGIN IMMEDIATE")
+    monkeypatch.setattr(sqlite3, "connect", lambda *what, **how: connect(*what, **how, timeout=0.1))
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        Diary(path)
+    other.execute("COMMIT")
+    other.close()
+    with Diary(path) as diary:
+        number = diary.begin(None, [1], 9, False, model="a")
+        assert diary.turn(number)["model"] == "a"
 
 
 def test_several_threads(tmp_path):

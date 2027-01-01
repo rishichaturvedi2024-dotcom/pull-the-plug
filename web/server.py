@@ -39,6 +39,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from plug.diary import Diary
+from plug.fingerprint import fingerprint
 from web.results import results
 from web.tasks import TASKS, NotPossible
 
@@ -59,6 +60,7 @@ class Demo:
     def __init__(self, options):
         self.options = options
         self.diary = Diary(options.diary)
+        self.model = self.fingerprint()     # None if there is no model
         self.cluster = None         # stays None if the workers are on other laptops
         self.writer = None          # a Coordinator or a Line
         self.several = False        # True while the writer is a Line
@@ -105,6 +107,10 @@ class Demo:
 
     # ---- Starting and stopping
 
+    def fingerprint(self):
+        with suppress(OSError, ValueError):     # no model there: load() is going to report that
+            return fingerprint(self.options.model)
+
     def start(self):
         away = self.options.workers         # workers on other laptops, if there are any
         workers = len(away) or self.options.stages
@@ -112,7 +118,8 @@ class Demo:
         self.happened({"type": "loading", "workers": workers, "spares": spares,
                        "can_pull": not away, "longest": LONGEST_ANSWER,
                        "model": name_of_model(self.options.model)})
-        cut_off = self.find_cut_off()
+        # Without a model we can finish nothing, so leave the answers for the next start.
+        cut_off = self.find_cut_off() if self.model else []
         if cut_off:                         # show the old words now, loading takes a while
             for each in cut_off:            # the crash was an interruption too, so remember where
                 self.diary.pause(each["number"], {"type": "crash"})
@@ -137,10 +144,10 @@ class Demo:
         for entry in self.diary.unfinished():
             # Questions that were asked together were written down within the same second.
             age = max(started.values()) - started.get(entry["number"], 0)
-            if entry["question"] and age < 1:
+            if entry["question"] and age < 1 and entry["model"] == self.model:
                 cut_off.append(entry)
-            else:
-                self.diary.finish(entry["number"])      # too old, nobody waits for it any more
+            else:       # too old, nobody waits for it any more, or another model began it
+                self.diary.finish(entry["number"])
         return cut_off
 
     def start_cluster(self):
@@ -207,7 +214,8 @@ class Demo:
     def answer(self, questions, chat, title):
         self.connect_for(len(questions) > 1)
         turns = self.diary.chat(chat) if chat else []
-        entries = [self.writer.new_turn(question, LONGEST_ANSWER, turns, LONGEST_CHAT, chat=chat, title=title)
+        entries = [self.writer.new_turn(question, LONGEST_ANSWER, turns, LONGEST_CHAT, chat=chat, title=title,
+                                        model=self.model)
                    for question in questions]
         self.asked(entries, dropped=entries[0]["dropped"])
         self.write(entries, [""] * len(entries), recoveries=0)
@@ -263,6 +271,9 @@ class Demo:
         turn = self.diary.turn(number)
         if not turn or not turn["finished"] or not turn["tokens"]:
             raise Refused("There is no finished answer to check.")
+        if turn["model"] != self.model:     # also if the diary does not say which one it was
+            raise Refused("Another model or an older version of this app wrote this answer. "
+                          "Only the same model writes the same words again.")
         self.in_background(CHECKING, self.write_again, turn)
 
     def write_again(self, turn):

@@ -201,6 +201,9 @@ class PretendDemo(Demo):
         self.slowness = slowness
         self.may_write = may_write or threading.Semaphore(0)
 
+    def fingerprint(self):
+        return f"pretend {self.options.model}"      # there may be no folder with a model here
+
     def start_cluster(self):
         self.cluster = FakeCluster(self.options.stages, self.options.spares)
 
@@ -441,12 +444,12 @@ def test_three_answers_at_once_and_one_plug(browser, demo):
     assert types(demo.log).count("done") == 3
 
 
-def crash_and_restart(path):
+def crash_and_restart(path, model="model"):
     """Start another program with the same diary, as if the first one had been killed.
 
     The first one still waits for permission to write, and it will never get that.
     """
-    after = PretendDemo("--diary", path)
+    after = PretendDemo("--diary", path, "--model", model)
     after.start()
     wait_until(lambda: after.doing in ("answering", None))
     return after, TestClient(make_app(after), base_url=OURS)
@@ -494,7 +497,7 @@ def test_three_answers_are_finished_after_a_crash(path):
 
 def test_only_the_newest_answer_is_finished_after_a_crash(path):
     demo, browser = crash_and_restart(path)
-    demo.diary.begin("An old question", [1], 96, True)
+    demo.diary.begin("An old question", [1], 96, True, model=demo.model)
     with demo.diary.database:
         demo.diary.database.execute("UPDATE conversations SET started = started - 60")
     ask(browser, demo)
@@ -502,6 +505,36 @@ def test_only_the_newest_answer_is_finished_after_a_crash(path):
     after, _ = crash_and_restart(path)
     assert after.log[1]["questions"] == ["Why?"]
     assert [each["question"] for each in after.diary.unfinished()] == ["Why?"]
+
+
+def test_another_model_does_not_finish_the_answer(path):
+    demo, browser = crash_and_restart(path)
+    ask(browser, demo)
+    write(demo, 5)
+    after, browser = crash_and_restart(path, model="other")
+    assert types(after.log) == ["loading", "ready", "free"]
+    turn, = browser.get("/chats/1").json()
+    assert turn["words"] == "A ceiling fan does not" and turn["finished"]
+
+
+def test_a_folder_without_weights_is_no_model(tmp_path):
+    """Perhaps the download stopped half way. Cut-off answers must wait then, too."""
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    assert Demo(read_options(["--diary", ":memory:", "--model", str(tmp_path)])).model is None
+    (tmp_path / "model.safetensors").write_bytes(b"some weights")
+    assert Demo(read_options(["--diary", ":memory:", "--model", str(tmp_path)])).model
+
+
+def test_without_a_model_the_answer_waits_for_the_next_start(path):
+    demo, browser = crash_and_restart(path)
+    ask(browser, demo)
+    write(demo, 5)
+    lost = PretendDemo("--diary", path)
+    lost.model, lost.start_cluster = None, lambda: 1 / 0
+    lost.start()
+    wait_until(lambda: lost.never_started)
+    after, _ = crash_and_restart(path)
+    assert after.log[1]["questions"] == ["Why?"]
 
 
 def test_only_one_writer_uses_the_workers(browser, demo):
@@ -719,6 +752,21 @@ def test_checking_the_words(browser, demo, honest):
     assert len(events_of(demo, "token")) == written
     assert browser.get(f"/chats/{chat}").json() == before
     assert events_of(demo, "checking")[-1]["tokens"] == before[0]["tokens"]
+
+
+def test_only_the_same_model_can_check_an_answer(path):
+    demo, browser = crash_and_restart(path)
+    chat = say(browser, demo, "Why?")
+    other, browser = crash_and_restart(path, model="other")
+    other.writer.other_words = ["x"] * 99
+    refused = browser.post(f"/check/{chat}")
+    finish(other)
+    assert events_of(other, "compared") == []       # it would say "the words differ", a false alarm
+    assert refused.status_code == 409 and "Another model" in refused.json()["problem"]
+    same, browser = crash_and_restart(path)
+    assert browser.post(f"/check/{chat}").status_code == 200
+    finish(same)
+    assert events_of(same, "compared")[0]["same"]
 
 
 def test_a_plug_can_be_pulled_during_a_check(browser, demo):

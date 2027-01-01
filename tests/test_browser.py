@@ -519,6 +519,24 @@ def test_a_check_waits_for_the_new_spare(app, page):
     expect(page.locator(".verdict")).to_contain_text("Word for word the same")
 
 
+def test_a_waiting_check_can_be_refused(app, page):
+    """The refusal comes long after the click, and it must still be shown."""
+    gate, start = threading.Event(), app.demo.cluster.start_spare
+    app.demo.cluster.start_spare = lambda: (gate.wait(20), start())[1]
+    ask(page)
+    app.write(3)
+    pull(page).click()
+    app.demo.may_write.release(10_000)
+    expect(page.locator("#status")).to_contain_text("The answer is complete")
+    page.get_by_role("button", name="Check the words").click()
+    expect(page.locator(".verdict")).to_contain_text("begins when the new spare is ready")
+    app.demo.model = "another"
+    gate.set()
+    expect(page.locator(".tools .notice")).to_contain_text("Another model")
+    expect(page.locator(".verdict")).to_have_count(0)
+    expect(page.get_by_role("button", name="Check the words")).to_be_visible()
+
+
 def test_a_new_chat_invites_again(app, page):
     """The pause of the last answer stays with that answer."""
     ask(page)

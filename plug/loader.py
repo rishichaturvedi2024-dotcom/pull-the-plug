@@ -6,8 +6,6 @@ use for the others, so it never reads them. That is why a model that is too
 big for one laptop can still fit on three.
 """
 
-import hashlib
-import json
 from pathlib import Path
 
 import torch
@@ -15,6 +13,8 @@ from safetensors import safe_open
 from torch.nn import functional
 from transformers import AutoConfig, GenerationConfig
 from transformers.models.qwen2.modeling_qwen2 import Qwen2DecoderLayer, Qwen2RMSNorm
+
+from plug.fingerprint import fingerprint  # noqa: F401  (team.py and worker.py get it from here)
 
 
 def load_config(path):
@@ -28,26 +28,6 @@ def load_config(path):
     # a whole model. We build single layers, so we have to ask for it.
     config._attn_implementation = "sdpa"
     return config
-
-
-def fingerprint(path):
-    """A short text that is the same for the same model, and different for any other.
-
-    Two models can have exactly the same shape. A worker with the wrong one
-    would answer without an error, only with wrong words. Reading every byte
-    would take long, so we look at 64 small pieces of each file.
-    """
-    seen = hashlib.sha256()
-    config = json.loads((Path(path) / "config.json").read_text(encoding="utf-8"))
-    seen.update(json.dumps(config, sort_keys=True).encode("utf-8"))
-    for file in sorted(Path(path).glob("*.safetensors")):
-        size = file.stat().st_size
-        seen.update(str(size).encode())
-        with open(file, "rb") as data:
-            for piece in range(64):
-                data.seek(size * piece // 64)
-                seen.update(data.read(1024))
-    return seen.hexdigest()[:16]
 
 
 def load_stop_tokens(path):

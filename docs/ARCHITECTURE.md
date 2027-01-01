@@ -34,7 +34,8 @@ Left out on purpose: strangers on the internet (there is no password, so use you
 
 | File | Job | Needs |
 |---|---|---|
-| `plug/loader.py` | read only the needed layers from the model file | |
+| `plug/loader.py` | read only the needed layers from the model file | fingerprint |
+| `plug/fingerprint.py` | tell two models apart, without PyTorch | |
 | `plug/shard.py` | run some layers and keep their memory | loader |
 | `plug/wire.py` | send and receive a message with a grid in it | |
 | `plug/worker.py` | one worker program: owns a shard, answers messages | shard, wire |
@@ -197,16 +198,17 @@ It only stores tokens, not grids. From the tokens everything else can be rebuilt
 ```python
 class Diary:                                  # a context manager; safe to use from several threads
     def __init__(self, path)
-    def begin(self, question: str | None, ids: list[int], max_new: int, stop: bool) -> int   # its number
+    def begin(self, question: str | None, ids: list[int], max_new: int, stop: bool, chat=None, title=None, model=None) -> int   # its number
     def write(self, number, token)            # after every token, BEFORE it is shown to anybody
     def finish(self, number)
     def pause(self, number, event)            # a `recovered` event
-    def unfinished(self) -> list[dict]        # number, question, ids, tokens, max_new, stop
+    def unfinished(self) -> list[dict]        # number, question, ids, tokens, words, max_new, stop, model
     def history(self, limit=50) -> list[dict] # newest first, with the words, tokens and pauses
 ```
 
 - `Coordinator(..., diary=None)` and `Line(..., diary=None)` write to it if there is one.
 - `Coordinator.resume(entry)` continues an unfinished conversation. It yields only what is new. `Line` has `resume_many(entries)`.
+- `model` is the fingerprint of the model that answered. The app only checks or finishes an answer of its own model. Older rows have none, so it leaves those alone.
 - A token is saved before it is shown. So nobody can have seen a word that is missing after a crash.
 - The file uses SQLite's write-ahead log, so a crash in the middle of a write can't damage it.
 - Two programs may share one file. A conversation is claimed by the program that writes it, and `unfinished()` leaves out those whose program still runs. It claims the ones it returns.

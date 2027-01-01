@@ -16,6 +16,7 @@ let turns = [];         // its turns, oldest first
 let page, thread;
 const shown = new Map();        // turn number -> its <article>
 let toCheck = null;     // a turn whose check begins when the new spare is ready
+let refused = null;     // that check was refused: { number, why }
 
 /** The page for one chat. `number` is null for a new one. */
 export async function showChat(place, number) {
@@ -40,7 +41,7 @@ export async function showChat(place, number) {
 
 export function leaveChat() {
   page = null;
-  toCheck = null;
+  toCheck = refused = null;
 }
 
 function drawWelcome() {
@@ -113,7 +114,7 @@ function readingText(turn) {
 
 function drawTools(turn, place, live) {
   if (live) return place.replaceChildren();
-  const notice = h("span", { class: "notice", role: "status" });
+  const notice = h("span", { class: "notice", role: "status" }, refused?.number === turn.number ? refused.why : "");
   const copy = h("button", { class: "quiet", type: "button" }, icon("copy"), "Copy");
   copy.onclick = async () => {
     try {
@@ -129,6 +130,7 @@ function drawTools(turn, place, live) {
   const check = h("button", { class: prove ? "button second" : "quiet", type: "button", title: "Writes the same answer again and compares every word" },
     icon("again"), "Check the words");
   check.onclick = () => {
+    refused = null;
     if (picture.free || isBusy()) return attempt(notice, () => call("POST", `/check/${turn.number}`));
     toCheck = turn.number;      // a new spare is starting, which takes some seconds
     drawTools(turn, place, live);
@@ -164,7 +166,7 @@ onChange((events) => {
   if (toCheck && (picture.free || isBusy())) {
     const number = toCheck;
     toCheck = null;
-    if (picture.free) call("POST", `/check/${number}`).catch(() => {});        // the button is still there
+    if (picture.free) call("POST", `/check/${number}`).catch((problem) => sayRefused(number, problem.message));
   }
   if (!chat) return;
   if (!thread?.isConnected || !turns.length) return;    // still loading
@@ -177,6 +179,13 @@ onChange((events) => {
   }
   if (atTheEnd || events.some((event) => event.type === "asked")) page.scrollTop = page.scrollHeight;
 });
+
+function sayRefused(number, why) {
+  const turn = turns.find((each) => each.number === number);
+  if (!turn || !thread?.isConnected) return;      // another chat is open by now
+  refused = { number, why };
+  drawAnswer(newest(turn));
+}
 
 function addNewTurns() {
   for (const number of picture.current) {
