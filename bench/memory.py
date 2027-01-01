@@ -2,6 +2,7 @@
 
     python -m bench.memory --model model             the library, in one program
     python -m bench.memory --model model --split 3   a coordinator and three workers
+    python -m bench.memory --model model --split 3 --spares 1   and a spare that reads along
 
 It writes a few tokens, so that everything needed is really in memory, and then
 asks the operating system. The answer is one line of JSON, in megabytes.
@@ -13,6 +14,7 @@ once used. Inside bench/run.py, what we did before would be counted too.
 import argparse
 import json
 import os
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -41,13 +43,21 @@ def library(model):
     return {"library": this_program()}
 
 
-def split(model, stages, threads):
-    with LocalCluster(model, stages, spares=0, threads=threads) as cluster:
-        with closing(Coordinator(model, cluster.workers)) as team:
+def split(model, stages, threads, spares=0):
+    with LocalCluster(model, stages, spares, threads=threads) as cluster:
+        # With batch=1 the spare reads every token, so it has all of its memory when we look.
+        with closing(Coordinator(model, cluster.workers, cluster.spares, batch=1,
+                                 method="follow" if spares else "replay")) as team:
             list(team.generate(token_ids(model, QUESTION), max_new=TOKENS, stop=False))
+            while spares and team.spare_behind():
+                time.sleep(0.01)
+            if spares and team.spare_behind() is None:
+                raise RuntimeError("the spare died, so there is nothing to measure")
             sizes = {"coordinator": this_program()}
             for number, address in enumerate(cluster.workers, start=1):
                 sizes[f"worker {number}"] = megabytes(family(cluster.by_address[address]))
+            for number, address in enumerate(cluster.spares, start=1):
+                sizes[f"spare {number}"] = megabytes(family(cluster.by_address[address]))
     return sizes
 
 
@@ -55,10 +65,11 @@ def main():
     parser = argparse.ArgumentParser(description="Measure the memory of each program.")
     parser.add_argument("--model", type=Path, default=Path("model"))
     parser.add_argument("--split", type=int, default=0, help="how many workers, 0 for the library")
+    parser.add_argument("--spares", type=int, default=0, choices=(0, 1), help="1 keeps a spare warm, with --split")
     parser.add_argument("--threads", type=int, default=1)
     options = parser.parse_args()
     if options.split:
-        print(json.dumps(split(options.model, options.split, options.threads)))
+        print(json.dumps(split(options.model, options.split, options.threads, options.spares)))
     else:
         print(json.dumps(library(options.model)))
 

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import bench.memory
 import bench.rig
 from bench.death_cases import measure_pause, measure_sequential, sequential_cases
 from bench.rig import AFTER, LIVE, Rig
@@ -74,3 +75,11 @@ def test_a_worker_that_is_gone_before_the_start(small_bench):
 def test_sequential_has_all_cases(small_bench):
     cases = sequential_cases(small_bench, 0)
     assert {(case["stage"], case["written"]) for case in cases} == {(1, 300), (2, 300)}
+
+
+@pytest.mark.parametrize("spares", [0, 1])
+def test_memory_counts_every_program(model_path, monkeypatch, spares):
+    monkeypatch.setattr(bench.memory, "token_ids", lambda model, question: QUESTION)
+    sizes = bench.memory.split(model_path, stages=3, threads=1, spares=spares)
+    assert list(sizes) == ["coordinator", "worker 1", "worker 2", "worker 3"] + ["spare 1"] * spares
+    assert min(sizes.values()) > 50, "a program with PyTorch needs more than 50 MB"
