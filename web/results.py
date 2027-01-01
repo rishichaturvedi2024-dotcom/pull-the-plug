@@ -31,7 +31,7 @@ def results(folder=RESULTS):
 
 
 def pauses(folder):
-    """Seconds from the death to the next word, for answers of different lengths."""
+    """Seconds that a recovery took, from the death to the moment the new worker was ready."""
     rows = read(folder, "pause")
     lengths = different(rows, "written")
     return {"lengths": lengths, "pauses": [

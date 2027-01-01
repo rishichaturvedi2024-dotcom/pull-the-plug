@@ -22,7 +22,7 @@ export async function showResults(page) {
     h("h1", {}, `A pulled plug costs ${two(at("follow"))} seconds instead of ${two(at("restart"))}`),
     h("p", { class: "lead" }, `That is ${less(at("follow"), at("restart"))} less than starting again, and ${less(at("follow"), at("replay"))} less than a replay. ` +
       `In all ${data.runs} checked runs, ${data.wrong === 0 ? "every word was" : `all but ${data.wrong} answers were`} the same as without a pulled plug.`),
-    section("The longer the answer, the more it matters", "Seconds from the death of a worker to the next word.",
+    section("The longer the answer, the more it matters", "Seconds that the coordinator needs to notice a killed worker, replace it and bring the new one up to date. The spare had caught up before.",
       pauseChart(small), table(["Tokens written", ...small.lengths], small.pauses.map(({ method, seconds }) => [NAMES[method], ...seconds.map((each) => `${two(each)} s`)]))),
     section("No computer needs room for the whole model", "Memory of the largest program. Split over three laptops, a bigger model fits.",
       memoryChart([["Qwen2.5 0.5B", small.memory], ["Qwen2.5 1.5B", big.memory]])),
@@ -32,7 +32,7 @@ export async function showResults(page) {
       h("li", {}, `One answer alone is not faster than without splitting: ${small.speed.split[0].toFixed(1)} tokens per second, and ${small.speed.library.toFixed(1)} in one piece.`),
       h("li", {}, `All programs together need more memory: ${small.memory.split.total.toFixed(1)} GB instead of ${small.memory.whole.total.toFixed(1)} GB.`),
       h("li", {}, `Being prepared costs ${small.traffic.follow.toFixed(1)} KB of traffic for every token. Copying the notes of the worker would cost ${small.traffic.spare.toFixed(1)} KB.`),
-      h("li", {}, `With the 1.5B model, ${data.broke_off.big} of ${data.broke_off.big_runs} runs broke off on the test computer. I suspect that it ran out of memory, but I have not proved it.`))),
+      h("li", {}, `With the 1.5B model, ${data.broke_off.big} of ${data.broke_off.big_runs} runs broke off on the test computer. The reason is not known yet.`))),
     section("How it was measured", `On a GitHub test computer with ${data.machine.system}, ${data.machine.real_cores} real cores and ${Math.round(data.machine.ram_gb)} GB of memory, on ${day(data.machine.date)}. ` +
       "The numbers are medians. Your computer will give others, and bench/run.py measures them.",
       h("a", { class: "alone", href: "https://github.com/rishichaturvedi2024-dotcom/pull-the-plug/tree/main/bench", rel: "noopener" }, "See every single run on GitHub")));

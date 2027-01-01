@@ -20,11 +20,11 @@ The small orange plugs in the text mark the spots where worker 2 was killed. The
 
 ## Results
 
-Qwen2.5-0.5B-Instruct on a Windows computer without a graphics card. One of three workers is killed after 300 written tokens.
+Qwen2.5-0.5B-Instruct on a Windows computer without a graphics card. The middle one of three workers is killed after 300 tokens.
 
 | | This project | Compared with | Change |
 | --- | --- | --- | --- |
-| Pause after a worker dies | 0.16 s | 0.94 s when the new worker first has to replay everything | **83% shorter** |
+| Pause after a worker dies | 0.16 s | 0.93 s when the new worker first has to replay everything | **83% shorter** |
 | | | 2.46 s when everything restarts | **94% shorter** |
 | Extra traffic to keep a spare ready | 3.6 KB per token | 16.7 KB when the worker's memory is copied | **78% less** |
 | Speed with 6 conversations | 14.9 tokens per second | 8.3 when the same workers take one at a time | **1.8 times as fast** |
@@ -32,9 +32,9 @@ Qwen2.5-0.5B-Instruct on a Windows computer without a graphics card. One of thre
 
 Of all measured runs that wrote text, 237 on Windows and 237 on Linux, **none wrote a different word** than the original library does without any failure.
 
-These are medians of 3 runs. The three pauses with `follow` were between 0.15 and 0.28 s. On Linux the changes are 86%, 94%, 78%, 1.75 times and 59%. The raw data is in [`bench/results`](bench/results) and all charts are in [`bench/pictures`](bench/pictures).
+These are medians of 3 runs. The three pauses with `follow` were between 0.15 and 0.28 s. The pause is the time the coordinator needs to notice the death, find the spare and bring it up to date. It was measured under good conditions: the killed worker is the one that the spare watches, the spare has caught up, and a killed program closes its connections, which is noticed at once. To save time, 292 of the 300 tokens were handed over together with the question. On Linux the changes are 86%, 94%, 78%, 1.75 times and 59%. The raw data is in [`bench/results`](bench/results) and all charts are in [`bench/pictures`](bench/pictures).
 
-**A model three times as big** shows better what splitting is for. Qwen2.5-1.5B needs 6.3 GB in one program. Split over three workers, the largest program needs 1.9 GB (69% less), and the pause after a death is 0.20 s instead of 2.1 s with a replay (91% shorter). All 57 runs that finished wrote the right words. 3 of 66 broke off while workers were being started or replaced. I think the 17 GB of that computer were full, because the unsplit model was loaded next to the workers, but I haven't proved it. The same test on Linux was stopped before it finished.
+**A model three times as big** shows better what splitting is for. Qwen2.5-1.5B needs 6.3 GB in one program. Split over three workers, the largest program needs 1.9 GB (69% less), and the pause after a death is 0.20 s instead of 2.1 s with a replay (91% shorter). All 57 runs that finished wrote the right words. 3 of 66 broke off while workers were being connected or replaced, and I don't know why yet. Their errors are in [`failures.csv`](bench/results/windows-1.5B/failures.csv). The same test on Linux was stopped before it finished.
 
 ## How it works
 
@@ -93,17 +93,22 @@ Then open http://127.0.0.1:8000, ask something and pull a plug.
 
 Without the web page, `python -m plug.demo` asks a question twice, kills a worker the second time and compares the words. Try `--freeze`, `--kill 0` or `--method replay`.
 
-**On several laptops** in the same trusted network, start a worker on each:
+**On several laptops** in the same trusted network, every laptop needs this project and the same model. Here, yours has workers 1 and 3, the laptop 192.168.1.20 has worker 2, and the laptop 192.168.1.21 is the spare. Each command gets its own terminal:
 
 ```
-python -m plug.worker --model model --layers 8-15 --port 9102 --host 0.0.0.0
+yours           python -m plug.worker --model model --layers 0-7 --port 9101
+192.168.1.20    python -m plug.worker --model model --layers 8-15 --port 9102 --host 0.0.0.0
+yours           python -m plug.worker --model model --layers 16-23 --port 9103
+192.168.1.21    python -m plug.worker --model model --idle --port 9104 --host 0.0.0.0
 ```
 
-and give the addresses to the page:
+Then start the page on yours:
 
 ```
-python -m web.server --workers 127.0.0.1:9101,192.168.1.20:9102,127.0.0.1:9103
+python -m web.server --workers 127.0.0.1:9101,192.168.1.20:9102,127.0.0.1:9103 --spare-addresses 192.168.1.21:9104
 ```
+
+Without `--spare-addresses` nobody can take over, and the answer breaks off when a laptop is gone. Put the spare on a laptop of its own, because a spare on a laptop that fails is gone as well.
 
 ## How I checked it
 
@@ -111,12 +116,14 @@ python -m web.server --workers 127.0.0.1:9101,192.168.1.20:9102,127.0.0.1:9103
 
 The app itself is tested by clicking through it in a real browser, with pretend workers behind it: `pip install playwright`, `playwright install chromium`, `python -m pytest tests/test_browser.py`.
 
-To repeat the measurements (about 45 minutes):
+To repeat the measurements (about an hour):
 
 ```
-python -m bench.run --model model
-python -m bench.charts bench/results/windows
+python -m bench.run --model model --out bench/my-run
+python -m bench.charts bench/my-run
 ```
+
+The published measurements in `bench/results` stay as they are, and the page "Results" shows those. The experiment `sequential` is new and not published yet: there, all 300 tokens are written one by one, nobody waits for the spare, and a worker without a prepared spare dies too.
 
 ![Pause after a worker dies, for conversations of different lengths](bench/pictures/windows/pause.png)
 
@@ -126,7 +133,11 @@ python -m bench.charts bench/results/windows
 
 - Qwen2.5-0.5B is a very small model. It writes fluent sentences, but it makes mistakes. Once it translated "water" as "coffee", and a summary turned 40 lakh into 40 million. The app keeps the model's words safe, and it can't make them right.
 - This small model fits into one computer, and there you don't need to split it. Splitting is for models that don't fit. I used a small one so that hundreds of runs are possible.
-- All programs together need 43% more memory than the library, because each one loads PyTorch.
+- All programs together need 43% more memory than the library, because each one loads PyTorch. That was measured with three workers and no spare, after 8 tokens. The spare of the app needs more on top, and I haven't measured how much.
+- The short pause needs a worker that closes its connections. If a laptop freezes or its network is cut, noticing it takes 1.0 to 1.3 s more with the normal setting.
+- On a very bad network, a healthy worker can be taken for a dead one. In a test where the connections dropped out again and again, that happened 3 times in 24 s on Windows and never on Linux. The words stayed right, but each false alarm costs a pause.
+- A worker gets at most 120 seconds for one piece of work. After that it counts as stuck, even if it still answers.
+- Only worker 2 has a spare that reads along. If another worker dies, the spare first has to load its layers and read the whole log.
 - For the speed test, each program could use one processor core, as if it were a laptop of its own. So the split model had more cores in total. It makes a single answer no faster.
 - On a slow network it gets slow: with 50 ms delay each way, a token takes 3.5 times as long.
 - The words stay the same because the most likely token always wins. The scores themselves change by up to 0.00005 after a recovery, since reading many tokens at once rounds differently. In these runs the best token was always at least 0.028 ahead. In theory, a closer tie could go the other way.
