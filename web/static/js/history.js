@@ -40,9 +40,10 @@ function row(chat, notice, changed) {
   // Deleting cannot be undone, so it takes a second press. In the same place, without a window on top.
   function ask() {
     const no = h("button", { class: "button second", type: "button", onclick: () => { usual(); item.querySelector("button").focus(); } }, "Keep it");
-    item.replaceChildren(h("a", { href: `#/chat/${chat.number}` }, h("b", {}, chat.title), h("span", {}, "This cannot be undone.")),
-      h("div", { class: "sure" }, no, h("button", { class: "button danger", type: "button",
-        onclick: () => attempt(notice, () => call("DELETE", `/chats/${chat.number}`)).then((well) => (well ? changed() : usual())) }, "Delete")));
+    item.replaceChildren(h("div", { class: "name" }, h("b", {}, chat.title), h("span", {}, "This cannot be undone.")),
+      // "Keep it" comes last, because it stands where the bin was. So a double click deletes nothing.
+      h("div", { class: "sure" }, h("button", { class: "button danger", type: "button",
+        onclick: () => attempt(notice, () => call("DELETE", `/chats/${chat.number}`)).then((well) => (well ? changed() : usual())) }, "Delete"), no));
     no.focus();
   }
   usual();

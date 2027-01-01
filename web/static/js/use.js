@@ -2,8 +2,8 @@
 // opens a chat with the answer, so you can ask on.
 
 import { attempt, call, h, icon } from "./tools.js";
-import { currentTurns, mine, onChange, picture } from "./live.js";
-import { answerText, pullLine } from "./text.js";
+import { currentTurns, isBusy, mine, onChange, picture } from "./live.js";
+import { answerText } from "./text.js";
 
 const STORY = `On the night of 12 July, heavy rain flooded the low roads around the lake. The bus company stopped two of its nine lines, and the school at the bridge stayed closed for three days. Nobody was hurt. The town had cleaned its drains in spring, and the mayor said that this had kept the water out of most homes. A new pump is planned for next year. It will cost about 40 lakh rupees, and half of that comes from the state.`;
 const NOTES = `Operating systems, lecture 6
@@ -54,7 +54,7 @@ export function showUses(page) {
     h("p", { class: "lead" }, "Small jobs for the model on your own computer. You can pull a plug in every one of them."),
     h("div", { class: "uses" }, Object.entries(USES).map(([name, use]) =>
       h("a", { href: `#/use/${name}` }, h("span", { class: "badge" }, icon(use.icon)),
-        h("div", {}, h("h2", { style: "font-size: 1.1875rem" }, use.title), h("p", {}, use.short)), icon("next"))))));
+        h("div", {}, h("h2", {}, use.title), h("p", {}, use.short)), icon("next"))))));
 }
 
 export function showUse(page, name) {
@@ -65,14 +65,17 @@ export function showUse(page, name) {
     h("h1", {}, use.title), h("p", { class: "lead" }, use.short, " ", use.about));
   page.append(inner);
   if (name === "three") return showThree(inner);
-  const notice = h("p", { class: "notice", role: "alert" });
+  const notice = h("p", { class: "notice", role: "alert", id: "form-notice" });
   const fields = use.fields.map(makeField);
+  const inputs = fields.map((field) => field.input).filter(Boolean);
   const button = h("button", { class: "button", type: "submit" }, use.button);
   const example = h("button", { class: "button second", type: "button" }, "Fill in an example");
   example.onclick = () => {
     const typed = fields.some((field) => field.typed?.());
     notice.textContent = typed ? "The example would replace your own text. Empty the fields first." : "";
-    if (!typed) for (const field of fields) field.fill();
+    if (typed) return;
+    for (const field of fields) field.fill();
+    inputs.forEach(unmark);
   };
   const form = h("form", { class: "form" }, fields.map((field) => field.element), notice, h("div", { class: "row" }, button, example));
   form.onsubmit = (event) => {
@@ -80,10 +83,30 @@ export function showUse(page, name) {
     // The page for the new chat opens by itself as soon as its number is known, see main.js.
     mine.asked = true;
     attempt(notice, () => call("POST", `/task/${name}`, Object.fromEntries(new FormData(form))))
-      .then((well) => { if (!well) mine.asked = false; });
+      .then((well) => {
+        if (well) return;
+        mine.asked = false;
+        markWrong(inputs);
+      });
   };
+  form.oninput = (event) => { unmark(event.target); notice.textContent = ""; };
   inner.append(form);
   watch(button);
+}
+
+/** After a refusal: show which fields are empty or too long, and go to the first one. */
+function markWrong(inputs) {
+  const wrong = inputs.filter((input) => !input.value.trim() || input.value.length > input.longest);
+  for (const input of wrong) {
+    input.setAttribute("aria-invalid", "true");
+    input.setAttribute("aria-describedby", "form-notice");
+  }
+  wrong[0]?.focus();
+}
+
+function unmark(input) {
+  input.removeAttribute("aria-invalid");
+  input.removeAttribute("aria-describedby");
 }
 
 function makeField(field) {
@@ -97,6 +120,7 @@ function makeField(field) {
     return { element, fill() {} };
   }
   const input = h(field.line ? "input" : "textarea", { name: field.name, rows: field.rows && String(field.rows), maxlength: field.line && String(field.longest) });
+  input.longest = field.longest;
   const count = h("span", { class: "count" });
   input.oninput = () => {
     count.textContent = field.line ? "" : `${input.value.length.toLocaleString("en")} of ${field.longest.toLocaleString("en")} letters`;
@@ -104,7 +128,7 @@ function makeField(field) {
   input.oninput();
   const set = (text) => { input.value = text; input.oninput(); };
   const element = h("div", {}, h("label", { class: "field" }, h("span", {}, field.label), input), count, field.file && openFile(set));
-  return { element, fill: () => set(field.example), typed: () => input.value.trim() && input.value !== field.example };
+  return { element, input, fill: () => set(field.example), typed: () => input.value.trim() && input.value !== field.example };
 }
 
 function openFile(set) {
@@ -121,7 +145,7 @@ function openFile(set) {
     } else set(text);
     input.value = "";
   };
-  return h("div", { style: "position: relative" }, h("button", { class: "quiet", type: "button", style: "margin-left: -10px", onclick: () => input.click() },
+  return h("div", { class: "open-file" }, h("button", { class: "quiet", type: "button", onclick: () => input.click() },
     icon("notes"), "Open a text file"), input, problem);
 }
 
@@ -129,19 +153,28 @@ function openFile(set) {
 
 const THREE = ["In a few sentences, why do we need sleep?", "In a few sentences, how do plants make food?", "In a few sentences, what is a language model?"];
 let columns = null;
+const canStop = () => isBusy() && currentTurns().length > 1;
 
 function showThree(inner) {
-  const notice = h("p", { class: "notice", role: "alert" });
+  const notice = h("p", { class: "notice", role: "alert", id: "form-notice" });
   const inputs = THREE.map((text, i) => h("input", { value: text, maxlength: "500", "aria-label": `Question ${i + 1}` }));
-  const button = h("button", { class: "button", type: "submit" }, "Ask all three");
+  for (const input of inputs) input.longest = 500;
+  const button = h("button", { class: "button", type: "submit" });
   const form = h("form", { class: "form" }, h("div", { class: "field" }, h("span", {}, "Your questions"), inputs), notice, h("div", { class: "row" }, button));
   form.onsubmit = (event) => {
     event.preventDefault();
-    attempt(notice, () => call("POST", "/ask-many", { questions: inputs.map((input) => input.value) }));
+    if (canStop()) return attempt(notice, () => call("POST", "/stop"));
+    attempt(notice, () => call("POST", "/ask-many", { questions: inputs.map((input) => input.value) }))
+      .then((well) => { if (!well) markWrong(inputs); });
   };
+  form.oninput = (event) => { unmark(event.target); notice.textContent = ""; };
   columns = h("div", { class: "three" });
   inner.append(form, columns);
-  watch(button);
+  // As in the chat: while the answers are being written, the same button stops them.
+  watch(button, () => {
+    button.textContent = canStop() ? "Stop" : "Ask all three";
+    return canStop() || picture.free;
+  });
   drawThree();
 }
 
@@ -149,20 +182,38 @@ function drawThree() {
   if (!columns?.isConnected) return;
   const turns = currentTurns();
   if (turns.length < 2) return columns.replaceChildren();
-  columns.replaceChildren(...turns.map((turn) => h("article", {}, h("h3", {}, turn.question),
-    h("div", { class: "answer" }, turn.words ? answerText(turn, !turn.done && !turn.failed) : h("p", { class: "waiting" }, "Reading")),
-    h("div", { class: "pulls", style: "margin-top: 12px" }, turn.marks.map((mark) => mark.pause && h("p", {}, h("strong", {}, `${mark.pause.seconds.total.toFixed(2)} s`), " pause"))),
-    turn.done && h("p", {}, h("a", { href: `#/chat/${turn.chat}` }, "Ask on about this")))));
+  if (columns.children.length !== turns.length) columns.replaceChildren(...turns.map(() => h("article")));
+  turns.forEach((turn, i) => {
+    const old = columns.children[i];
+    // A finished answer stays as it is while the others are written. A link that is replaced
+    // between the press and the release of the mouse is never clicked.
+    if (old.finished === turn) return;
+    const column = oneOfThree(turn);
+    if (turn.done || turn.failed) column.finished = turn;
+    old.replaceWith(column);
+  });
+}
+
+function oneOfThree(turn) {
+  const writing = !turn.done && !turn.failed;
+  return h("article", {}, h("h3", {}, turn.question),
+    h("div", { class: "answer" }, turn.words || !writing ? answerText(turn, writing) : h("p", { class: "waiting" }, "Reading")),
+    h("div", { class: "pulls" }, turn.marks.map((mark) => mark.pause && h("p", {}, h("strong", {}, `${mark.pause.seconds.total.toFixed(2)} s`), " pause"))),
+    turn.failed && h("p", { class: "verdict bad" }, `Broken off. ${picture.problem}`),
+    turn.stopped && h("p", { class: "verdict" }, "You stopped it here"),
+    turn.done && h("a", { class: "alone", href: `#/chat/${turn.chat}` }, "Ask on about this"));
 }
 
 // ---- The button waits until the model is free
 
-let watched = null;
-function watch(button) {
+let watched = null, canPress = null;
+function watch(button, rule = () => picture.free) {
   watched = button;
-  button.setAttribute("aria-disabled", String(!picture.free));
+  canPress = rule;
+  drawWatched();
 }
+const drawWatched = () => watched.setAttribute("aria-disabled", String(!canPress()));
 onChange(() => {
-  if (watched?.isConnected) watched.setAttribute("aria-disabled", String(!picture.free));
+  if (watched?.isConnected) drawWatched();
   drawThree();
 });

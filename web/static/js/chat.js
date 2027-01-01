@@ -21,6 +21,7 @@ let refused = null;     // that check was refused: { number, why }
 /** The page for one chat. `number` is null for a new one. */
 export async function showChat(place, number) {
   page = place;
+  stayAtTheEnd(page);
   chat = number;
   turns = [];
   shown.clear();
@@ -37,6 +38,20 @@ export async function showChat(place, number) {
   addNewTurns();                // one may have begun while we were loading
   drawThread();
   document.title = `${(turns[0].title ?? turns[0].question).slice(0, 60)} | Pull the Plug`;
+}
+
+/** The wall and a phone's keyboard make the page lower. The newest words must stay in sight. */
+function stayAtTheEnd(place) {
+  let atTheEnd = true, size = "";
+  const sizeNow = () => `${place.clientWidth} x ${place.clientHeight}`;
+  place.onscroll = () => {
+    if (size !== sizeNow()) return;     // nobody scrolled, the text only moved because the page has a new size
+    atTheEnd = place.scrollHeight - place.scrollTop - place.clientHeight < 120;
+  };
+  new ResizeObserver(() => {
+    size = sizeNow();
+    if (atTheEnd && chat) place.scrollTop = place.scrollHeight;
+  }).observe(place);
 }
 
 export function leaveChat() {

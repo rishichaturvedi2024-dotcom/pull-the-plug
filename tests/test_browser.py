@@ -192,6 +192,7 @@ def test_stop(app, page):
     wait_until(lambda: app.demo.stopping)
     app.write(1)
     expect(page.get_by_text("You stopped it here")).to_be_visible()
+    expect(page.locator("#status")).to_contain_text("The answer was stopped")
     expect(page.get_by_role("button", name="Send")).to_be_visible()
     ask(page, "Go on")
     app.finish()
@@ -431,6 +432,27 @@ def test_three_at_once(app, open_page):
     expect(page.locator(".turn")).to_have_count(1)
 
 
+def test_stopping_three_at_once(app, open_page):
+    page = open_page(app, "use/three")
+    page.get_by_role("button", name="Ask all three").click()
+    shortest = min(len(answer.split(" ")) for answer in OTHER_ANSWERS.values())
+    app.write(3 * shortest)             # the answers take turns, so now one is complete
+    link = page.locator(".three article").last.get_by_role("link")
+    expect(link).to_have_text("Ask on about this")
+    link.evaluate("(link) => { link.sameAsBefore = true }")
+    app.write(1)
+    page.get_by_role("button", name="Stop").click()
+    wait_until(lambda: app.demo.stopping)
+    app.write(1)
+    expect(page.locator(".three").get_by_text("You stopped it here")).to_have_count(2)
+    expect(page.get_by_role("button", name="Ask all three")).to_be_visible()
+    # A link that is drawn anew with every word of the others could not be clicked.
+    assert link.evaluate("(link) => link.sameAsBefore")
+    link.click()
+    expect(page.locator(".turn")).to_have_count(1)
+    expect(page.get_by_text("You stopped it here")).to_have_count(0)
+
+
 # ------------------------------------------------------------ the other pages
 
 def test_how_it_works(app, open_page):
@@ -496,6 +518,17 @@ def test_history(app, page):
     expect(page.locator("#recent a")).to_have_text(["About sleep"])
     page.goto(app.home + "#/chat/1")
     expect(page.get_by_role("heading", name="This chat was deleted")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_a_double_click_deletes_nothing(app, page, width):
+    ask(page)
+    app.finish()
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(app.home + "#/history")
+    page.get_by_role("button", name=f"Delete {SLEEP}").dblclick()
+    page.reload()
+    expect(page.locator(".chats li")).to_have_count(1)
 
 
 def test_an_empty_history(app, open_page):
@@ -577,6 +610,19 @@ def test_the_example_never_replaces_your_own_text(app, open_page):
     page.get_by_role("button", name="Fill in an example").click()
     expect(page.locator(".form .notice")).to_contain_text("Empty the fields first")
     expect(page.get_by_label("Your text")).to_have_value("My own words")
+
+
+def test_an_empty_field_is_marked(app, open_page):
+    page = open_page(app, "use/notes")
+    notes, question = page.get_by_label("Your notes"), page.get_by_label("Your question")
+    notes.fill("The exam is on Monday.")
+    page.get_by_role("button", name="Ask my notes").click()
+    expect(question).to_have_attribute("aria-invalid", "true")
+    expect(question).to_be_focused()
+    expect(notes).not_to_have_attribute("aria-invalid", "true")
+    question.fill("When?")
+    expect(question).not_to_have_attribute("aria-invalid", "true")
+    expect(page.locator(".form > .notice")).to_have_text("")
 
 
 def test_a_method_that_cannot_be_chosen_now_says_why(app, page):
@@ -663,4 +709,29 @@ def test_other_websites_cannot_look_inside(app, chrome):
     page = chrome.new_page()
     page.goto("about:blank")
     assert page.evaluate(f"fetch('{app.home}chats').then(() => 'read it', () => 'refused')") == "refused"
+    page.close()
+
+
+def test_the_newest_words_stay_in_sight_when_the_page_gets_lower(app, page):
+    for question in ("First", "Second", "Third", "Fourth"):
+        ask(page, question)
+        app.finish()
+        expect(page.locator(".asked-text").last).to_have_text(question)
+    rest = "() => { const p = document.getElementById('page'); return p.scrollHeight - p.scrollTop - p.clientHeight }"
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_function(f"({rest})() < 2")
+    page.set_viewport_size({"width": 390, "height": 560})       # the keyboard of a phone comes up
+    page.wait_for_function(f"({rest})() < 2")
+
+
+def test_a_lost_program_covers_nothing(tmp_path, chrome):
+    app = App(str(tmp_path / "lost.db")).start()
+    page = chrome.new_page(viewport={"width": 390, "height": 700})
+    page.goto(app.home + "#/use")
+    expect(page.locator(".socket")).to_have_count(4)
+    app.stop()
+    expect(page.locator("#lost")).to_be_visible()
+    message, title, menu = (page.locator(each).bounding_box() for each in ("#lost", "h1", "#menu"))
+    assert message["y"] + message["height"] <= title["y"]
+    assert menu["y"] + menu["height"] <= 700
     page.close()

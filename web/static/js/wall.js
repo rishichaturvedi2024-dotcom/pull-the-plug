@@ -21,6 +21,7 @@ export const METHOD_NAMES = { follow: "Follow", auto: "Auto", replay: "Replay", 
 
 // ---- The news on top
 
+const wasStopped = () => currentTurns().some((turn) => turn.stopped);
 /** An empty chat invites you again. The pause of the last answer belongs to the chat before it. */
 const isNewChat = () => picture.phase === "finished" && picture.free && ["", "#/", "#/chat"].includes(location.hash);
 
@@ -56,7 +57,8 @@ function statusText() {
     case "checking": return picture.pauses.length ? "pause, and the check goes on" : "Writing the same answer again";
   }
   if (picture.pauses.length && !isNewChat()) {
-    const what = picture.phase === "finished" ? "was the pause. The answer is complete." : "pause, and it goes on.";
+    const end = wasStopped() ? "Then the answer was stopped." : "The answer is complete.";
+    const what = picture.phase === "finished" ? `was the pause. ${end}` : "pause, and it goes on.";
     return picture.pauses.length > 1 ? `was the last of ${inWords(picture.pauses.length)} pauses` : what;
   }
   if (picture.phase === "reading") return "Reading";
@@ -64,7 +66,8 @@ function statusText() {
   const down = picture.sockets.find((socket) => socket.state === "dead" && socket.stage !== null);
   if (down) return `${workerName(down.stage)} is gone. The next question brings a replacement.`;
   if (!picture.canPull) return "The workers run on other computers, so pull the plug there";
-  return picture.phase === "finished" && !isNewChat() ? "Finished. Pull one next time." : "Ask something, then pull a plug";
+  if (picture.phase !== "finished" || isNewChat()) return "Ask something, then pull a plug";
+  return wasStopped() ? "The answer was stopped. You can ask again." : "Finished. Pull one next time.";
 }
 
 /** For people who cannot see the plugs. */
@@ -73,7 +76,7 @@ function readOut(event) {
   const answers = unfinished().length > 1 ? "The answers have" : "The answer has";
   if (event.type === "dead" && picture.phase === "stopped") say(`${workerName(event.stage)} is unplugged. ${answers} stopped.`);
   if (event.type === "recovered") say(`A replacement took over after ${event.seconds.total.toFixed(1)} seconds.`);
-  if (event.type === "done" && !unfinished().length && currentTurns().length) say("The answer is finished.");
+  if (event.type === "done" && !unfinished().length && currentTurns().length) say(wasStopped() ? "The answer was stopped." : "The answer is finished.");
   if (event.type === "compared" && event.checked) say(event.same ? "The words are the same." : "The words differ.");
   if (event.type === "error") say("Something went wrong.");
 }

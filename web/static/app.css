@@ -33,7 +33,7 @@
 html, body { height: 100%; }
 body { margin: 0; background: var(--wall); color: var(--ink);
   font: 400 1rem/1.5 "Anek Latin", system-ui, sans-serif; accent-color: var(--button); }
-h1, h2, h3, p, ul, ol, pre, fieldset, figure, dl, dd { margin: 0; padding: 0; border: 0; }
+h1, h2, h3, p, ul, ol, pre, fieldset, legend, figure, dl, dd { margin: 0; padding: 0; border: 0; }
 ul, ol { list-style: none; }
 h1 { font-size: 2rem; font-weight: 700; line-height: 1.12; letter-spacing: -0.01em; text-wrap: balance; }
 h2 { font-size: 1.5rem; font-weight: 700; line-height: 1.2; text-wrap: balance; }
@@ -41,6 +41,7 @@ h3 { font-size: 1.1875rem; font-weight: 700; line-height: 1.3; }
 button, input, textarea, select { font: inherit; color: inherit; }
 a { color: var(--button); font-weight: 600; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 a:hover { text-decoration-thickness: 2px; }
+.alone { display: inline-flex; align-items: center; min-height: 44px; }     /* a link on its own line, for a thumb */
 ::selection { background: var(--paint); color: var(--ink); }
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
 .rail :focus-visible { outline-color: #fff; }
@@ -65,9 +66,10 @@ svg { display: block; }
 .lead { max-width: 62ch; text-wrap: pretty; margin-top: 8px; color: var(--ink-soft); font-size: 1.0625rem; }
 
 .lost { display: none; }
-.page-is-lost .lost { display: block; position: fixed; inset: 0 0 auto; z-index: 8; padding: 12px 28px;
-  background: var(--ink); color: #fff; font-weight: 600; }
-.page-is-lost .app { opacity: 0.5; }    /* what you see may be out of date */
+/* The message pushes the app down, so it covers nothing. */
+.page-is-lost { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.page-is-lost .lost { display: block; flex: none; padding: 12px 28px; background: var(--ink); color: #fff; font-weight: 600; }
+.page-is-lost .app { flex: 1; min-height: 0; height: auto; opacity: 0.7; }      /* it may be out of date, but you can read it */
 
 /* ---- The menu ---- */
 
@@ -102,6 +104,7 @@ svg { display: block; }
 .button.second { background: transparent; color: var(--button); }
 .button.second:hover { background: var(--tint); }
 .button.danger { background: var(--bad); border-color: var(--bad); }
+.button.danger:hover { background: #861d14; border-color: #861d14; }
 /* aria-disabled and not "disabled": the button stays reachable, and pressing it says why it
    can't be used right now. */
 .button[aria-disabled="true"] { border-color: #80968b; background: transparent; color: var(--ink-soft); cursor: default; }
@@ -114,6 +117,10 @@ svg { display: block; }
 .field input, .field textarea, .field select { width: 100%; min-height: 48px; padding: 11px 12px;
   border: 2px solid var(--ink); border-radius: 8px; background: var(--plate); line-height: 1.45; }
 .field textarea { resize: vertical; }
+.field [aria-invalid="true"] { border-color: var(--bad); }
+.form:has([aria-invalid="true"]) > .notice { color: var(--bad); }
+.open-file { position: relative; }
+.open-file .quiet { margin-left: -10px; }
 ::placeholder { color: #5b6d63; opacity: 1; }
 .notice:empty { display: none; }
 .notice { font-weight: 600; }
@@ -249,6 +256,7 @@ svg { display: block; }
 .uses a:hover { background: var(--tint); }
 .uses .badge { display: grid; place-items: center; width: 48px; height: 48px; border: 2px solid var(--ink); border-radius: 9px; background: var(--paint); }
 .uses .badge .icon { width: 24px; height: 24px; }
+.uses h2 { font-size: 1.1875rem; }
 .uses p { color: var(--ink-soft); }
 .back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin: -12px 0 2px -4px; }
 .back .icon { width: 18px; height: 18px; }
@@ -265,6 +273,8 @@ svg { display: block; }
 .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; margin-top: 28px; }
 .three h3 { min-height: 2.6em; }
 .three .answer { margin-top: 8px; font-size: 1rem; line-height: 1.55; }
+.three .pulls { margin-top: 12px; }
+.three .verdict { padding: 8px 0 0; }
 
 /* ---- How it works ---- */
 
@@ -339,9 +349,9 @@ th { font-weight: 600; }
 .chats { margin-top: 6px; border-top: 1px solid var(--line); }
 .chats li { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
 .chats li:hover { background: var(--tint); }
-.chats a { flex: 1; min-width: 0; padding: 12px 8px; color: inherit; font-weight: 400; text-decoration: none; }
-.chats a b { display: block; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.chats a span { color: var(--ink-soft); font-size: 0.9375rem; }
+.chats a, .chats .name { flex: 1; min-width: 0; padding: 12px 8px; color: inherit; font-weight: 400; text-decoration: none; }
+.chats b { display: block; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.chats a span, .chats .name span { color: var(--ink-soft); font-size: 0.9375rem; }
 .chats .sure { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .empty { margin-top: 32px; padding: 28px; border: 2px dashed var(--line); border-radius: 12px; }
 .empty .button { margin-top: 14px; }
@@ -412,6 +422,10 @@ th { font-weight: 600; }
   .three { grid-template-columns: 1fr; gap: 20px; }
   .three h3 { min-height: 0; }
   .film .caption { grid-template-columns: 1fr; }
+  .chats li:has(.sure) { flex-wrap: wrap; justify-content: flex-end; }     /* the whole name, and the buttons below it */
+  .chats .name { flex-basis: 100%; padding-bottom: 0; }
+  .chats .name b { white-space: normal; }
+  .chart svg { max-width: 460px; }      /* its narrow drawing would become huge in a zoomed window */
   .timeline dl { grid-template-columns: 1fr; }
   .pull { grid-template-columns: 18px 1fr; } .pull p { grid-column: 2; }
   .film { overflow-x: auto; } .film svg.scene { min-width: 560px; } .film .caption { position: sticky; left: 0; }
