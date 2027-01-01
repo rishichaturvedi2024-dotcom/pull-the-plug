@@ -1,6 +1,7 @@
 """Experiments about dying: how long is the pause, and are the words still right?
 
-    pause        how long is the pause, if a worker dies after n tokens?
+    pause        how long is the pause, if a worker dies after n tokens? The best case
+    sequential   the same without any help: every token is written one by one
     network      what do a slow and a narrow network do?
     patience     how long to wait before calling a silent worker dead?
     same_text    is the answer to a real question still the same after a death?
@@ -32,6 +33,18 @@ def pause_cases(bench, repeat):
 
 def measure_pause(bench, repeat, method, written):
     return one_death(bench.rig(), bench.story, method, written)
+
+
+# ---- sequential ----
+
+def sequential_cases(bench, repeat):
+    """Like a real answer. Only stage 1 has a spare that reads along, so we also kill stage 2."""
+    return rotate([{"method": method, "stage": stage, "written": 20 if bench.quick else 300}
+                   for stage in (STAGE, STAGE + 1) for method in ("replay", "follow")], repeat)
+
+
+def measure_sequential(bench, repeat, method, stage, written):
+    return one_death(bench.rig(), bench.story, method, written, live=written, stage=stage, prepared=False)
 
 
 # ---- network ----

@@ -9,3 +9,6 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+
+# Your own measurements, see README.md
+bench/my-run/

@@ -63,6 +63,9 @@ class Rig:
     def team(self, kind=Coordinator, method="replay", on_event=None, **options):
         """A Coordinator or a Line for the workers we have now. Use it with closing()."""
         def listen(event):
+            if event["type"] == "ready":
+                # If a worker did not answer, a spare has its place from the start.
+                self.workers = [tuple(stage["address"]) for stage in event["stages"]]
             if event["type"] == "recovered":
                 self.workers[event["stage"]] = tuple(event["address"])
             if on_event:
@@ -160,28 +163,37 @@ def warm_up(team, story, method, batch=BATCH):
     wait_for_spare(team, method, batch)
 
 
-def one_death(rig, story, method, written, harm=None, **options):
-    """Let the middle worker die after `written` tokens, and measure the pause.
+def one_death(rig, story, method, written, harm=None, live=LIVE, stage=STAGE, prepared=True, **options):
+    """Let a worker die after `written` tokens, and measure the pause. Usually it is the middle one.
 
     Writing 300 tokens takes a minute, for every single run. So all but the
     last few are given to the model together with the question. Afterwards the
     log and the memory hold the same as if they had been written one by one.
+
+    With `prepared` we also wait until the spare has caught up. That is the best
+    case. The experiment `sequential` does without both.
     """
-    live = min(LIVE, written)
+    live = min(live, written)
     given = written - live
     harm = harm or rig.kill
+    behind = None
 
     def pull_the_plug(n):
+        nonlocal behind
         if n == live:
-            wait_for_spare(team, method)
+            if prepared:
+                wait_for_spare(team, method)
+            behind = team.spare_behind()
             # Look up who does this job now. After a false alarm it is
             # somebody else than when we began.
-            harm(rig.workers[STAGE])
+            harm(rig.workers[stage])
 
     with closing(rig.team(method=method, **options)) as team:
         warm_up(team, story, method)
         tokens, times = write(team, story.ids + story.tokens[:given], live + AFTER, pull_the_plug)
     rig.repair()
+    if not team.pauses:
+        raise RuntimeError("the killed worker had no work, so there was no pause to measure")
 
     normal = median(times[1:live])  # not the first one, which reads all the given text
     return {
@@ -193,6 +205,7 @@ def one_death(rig, story, method, written, harm=None, **options):
         # would be measuring itself wrongly.
         "outside": times[live] - normal,
         "same_tokens": same(tokens, story.tokens[given:]),
+        **({} if prepared else {"spare_behind": "" if behind is None else behind}),
     }
 
 

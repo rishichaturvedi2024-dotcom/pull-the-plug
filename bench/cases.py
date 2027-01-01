@@ -36,6 +36,7 @@ EXPERIMENTS = {
     "network": Experiment(death.network_cases, death.measure_network, BEHIND_WIFI, story=50 + AFTER),
     "patience": Experiment(death.patience_cases, death.measure_patience, BEHIND_WIFI, story=24),
     "pause": Experiment(death.pause_cases, death.measure_pause, ONE_SPARE, story=300 + AFTER),
+    "sequential": Experiment(death.sequential_cases, death.measure_sequential, ONE_SPARE, story=300 + AFTER),
     "traffic": Experiment(cost.traffic_cases, cost.measure_traffic, ONE_SPARE, story=4 * BATCH + 2),
     "mix": Experiment(cost.mix_cases, cost.measure_mix, ONE_SPARE, story=300),
     "batch": Experiment(cost.batch_cases, cost.measure_batch, ONE_SPARE, story=130),
