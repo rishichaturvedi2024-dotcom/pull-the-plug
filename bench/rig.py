@@ -95,7 +95,9 @@ class Rig:
                    if address not in self.dead]
         self.spares = [address for address in running if address not in self.workers]
         while len(self.spares) < self.wanted_spares:
-            self.spares.append(self._address(self.cluster.start_spare()))
+            address = self._address(self.cluster.start_spare())
+            self.dead.discard(address)  # the system may hand out a dead worker's port again
+            self.spares.append(address)
 
     def fresh_spare(self):
         """Swap a used spare for an idle one. A used one has layers loaded, and
