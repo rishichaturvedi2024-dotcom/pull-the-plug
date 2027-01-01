@@ -38,6 +38,9 @@ jobs:
         if: always()
       - run: python -m bench.summary measured/${{ matrix.name }}
         if: always()
+      - name: Print the raw results, so they can be read without downloading anything
+        if: always()
+        run: python -c "import pathlib; [print('=====', f.name, f.read_text(encoding='utf-8'), sep='\n') for f in sorted(pathlib.Path('measured/${{ matrix.name }}').glob('*.*'))]"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

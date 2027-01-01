@@ -36,37 +36,41 @@ def post(address, **details):
     urllib.request.urlopen(request, timeout=10).read()
 
 
-def next_event(line, *kinds, minutes=5):
-    """Read events until one of these kinds arrives."""
-    until = time.time() + 60 * minutes
-    while time.time() < until:
-        event = json.loads(line.recv(timeout=60 * minutes))
+def read_events(line):
+    """The page gets its events in bundles. Hand them out one by one."""
+    while True:
+        yield from json.loads(line.recv(timeout=600))["events"]
+
+
+def next_event(events, kind):
+    """Read on until an event of this kind arrives."""
+    for event in events:
         if event["type"] == "error":
             sys.exit(f"the dashboard reported a problem: {event['text']}")
-        if event["type"] in kinds:
+        if event["type"] == kind:
             return event
-    sys.exit(f"waited {minutes} minutes for {kinds}")
 
 
 def main():
     assert b"Pull the Plug" in wait_for_page()
     print("the page is there")
     with connect(f"ws://{HOME}/live") as line:
-        next_event(line, "free")
+        events = read_events(line)
+        next_event(events, "free")
         print("the model is loaded")
 
         post("/ask", question=QUESTION)
-        while next_event(line, "token")["n"] < 10:
+        while next_event(events, "token")["n"] < 10:
             pass
         post("/kill/1")
         print("pulled the plug of worker 2")
-        recovered = next_event(line, "recovered")
+        recovered = next_event(events, "recovered")
         print(f"recovered, the pause was {recovered['seconds']['total']:.2f} s")
-        next_event(line, "done")
-        next_event(line, "free")
+        next_event(events, "done")
+        next_event(events, "free")
 
         post("/ask", question=QUESTION)
-        assert next_event(line, "compared")["same"], "the second answer has other words"
+        assert next_event(events, "compared")["same"], "the second answer has other words"
         print("asked again without pulling anything: the same words")
 
 
