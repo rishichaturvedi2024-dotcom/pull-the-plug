@@ -10,6 +10,7 @@ happened inside it.
 """
 
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -22,6 +23,7 @@ from plug.loader import load_config
 
 PROJECT = Path(__file__).resolve().parent.parent
 HOST = "127.0.0.1"  # this address always means "this same computer"
+READY_WITHIN = 180  # seconds. A big model on a slow disk needs a while, but not for ever.
 
 
 class LocalCluster:
@@ -103,12 +105,27 @@ class LocalCluster:
         return program
 
     def _wait_until_ready(self, program):
-        """The worker prints "ready PORT". If it stops first, we read an empty line."""
-        words = program.stdout.readline().split()
+        """The worker prints "ready PORT". If it stops first, we read an empty line.
+
+        On Windows, reading from a pipe has no time limit. So a thread reads, and we wait for the thread.
+        """
+        first_line = queue.Queue()
+
+        def read():
+            first_line.put(program.stdout.readline())
+            # Keep reading. If nobody did, a worker that prints a lot would get stuck on a full pipe.
+            program.stdout.read()
+
+        threading.Thread(target=read, daemon=True).start()
+        try:
+            words = first_line.get(timeout=READY_WITHIN).split()
+        except queue.Empty:
+            for process in family(program):
+                stop(process)
+            program.wait()
+            raise RuntimeError(f"a worker was not ready after {READY_WITHIN} seconds, so it was stopped") from None
         if len(words) != 2 or words[0] != "ready":
             raise RuntimeError("a worker stopped before it was ready, its error message is above")
-        # Keep reading. If nobody did, a worker that prints a lot would get stuck on a full pipe.
-        threading.Thread(target=program.stdout.read, daemon=True).start()
         address = (HOST, int(words[1]))
         self.by_address[address] = program
         # Looking for child programs is slow on Windows, so we do it now and not when we pull the plug.

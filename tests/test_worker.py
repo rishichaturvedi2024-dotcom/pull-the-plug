@@ -226,6 +226,47 @@ def test_a_worker_that_cannot_start_is_an_error(model_path):
             cluster.start_worker(0, 99)
 
 
+@pytest.fixture
+def silent_cluster(model_path, monkeypatch):
+    """One good worker. Every later one prints only `says` and then hangs."""
+    with LocalCluster(model_path, stages=1, spares=0, threads=1) as cluster:
+        def launch(*options):
+            code = f"import time; print({cluster.says!r}, end='', flush=True); time.sleep(600)"
+            program = subprocess.Popen([sys.executable, "-c", code], text=True, stdout=subprocess.PIPE)
+            cluster.programs.append(program)
+            return program
+
+        monkeypatch.setattr(cluster, "_launch", launch)
+        yield cluster
+
+
+@pytest.mark.parametrize("says", ["", "rea"])
+def test_a_worker_that_never_gets_ready(silent_cluster, monkeypatch, says):
+    """It is alive but says nothing, or stops in the middle of the line. Nobody may wait for ever."""
+    monkeypatch.setattr("plug.local.READY_WITHIN", 1)
+    silent_cluster.says = says
+    with pytest.raises(RuntimeError, match="not ready after 1 seconds"):
+        silent_cluster.start_worker(0, 1)
+    assert silent_cluster.programs[-1].poll() is not None
+
+
+def test_closing_does_not_wait_for_a_silent_worker(silent_cluster):
+    """Ctrl+C while a new worker is being started."""
+    silent_cluster.says, ended = "", []
+
+    def start():
+        with pytest.raises(RuntimeError):
+            silent_cluster.start_worker(0, 1)
+        ended.append(True)
+
+    starting = threading.Thread(target=start, daemon=True)
+    starting.start()
+    wait_until(lambda: len(silent_cluster.programs) == 2)
+    silent_cluster.close()
+    starting.join(timeout=30)
+    assert ended
+
+
 CRASH = """
 import os, sys
 from plug.local import LocalCluster

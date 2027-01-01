@@ -318,6 +318,8 @@ class LocalCluster:                                  # a context manager
 
 In a Windows virtual environment `python.exe` is only a small launcher that starts the real Python as a child, so kill, freeze and wake act on the program and all its children.
 
+A new worker has 180 seconds to print its line `ready PORT`. Then it is stopped and counts as failed, so a silent program can't block a recovery.
+
 Layers are shared out as evenly as possible. It must work on Windows and Linux, and never leave programs running after it closes.
 
 ## House rules

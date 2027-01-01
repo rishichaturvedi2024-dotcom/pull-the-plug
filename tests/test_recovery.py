@@ -216,6 +216,52 @@ def test_the_replacement_dies_too(make_team, crew, reference, method):
     assert len(victims) == 2 and len(of_type(team, "dead")) == 2
 
 
+@pytest.mark.parametrize("method", ["restart", "replay"])
+def test_the_replacement_dies_while_it_reads_the_log(crew, reference, method):
+    """It has accepted the log and worked through it, but it dies before we get the answer."""
+    first, middle, third, last, *_ = crew.ready()
+    weak, read, events = WorkerInHere(crew.model_path), [], []
+
+    def read_and_die(header, grid):
+        answers = weak.worker.run(header, grid)
+        read.append(grid.shape[1])
+        weak.die()
+        return answers
+
+    weak.worker.jobs["run"] = read_and_die
+    team = Coordinator(crew.model_path, [first, middle, third], [weak.address, last], method=method,
+                       patience=5.0, on_event=events.append)
+    with closing(team):
+        before_sending(team, 1, 20, lambda: crew.kill(middle))
+        check(team, reference)
+    assert read == [len(QUESTION) + 20]  # the whole log, in one go
+    assert [event["address"] for event in events if event["type"] == "dead"] == [middle, weak.address]
+    assert team.pauses[-1]["address"] == last
+
+
+def test_a_spare_that_cannot_keep_up(make_team, crew, reference, monkeypatch):
+    """`follow` sends batches of 16, but a slow spare can be further behind than that. The words stay right."""
+    monkeypatch.setattr("plug.spare.LONGEST_QUEUE", 5)
+    team = make_team(method="follow")
+    warm, release = team.recovery.warm, threading.Event()
+    wait_until(lambda: warm.link)
+
+    def let_go():
+        wait_until(lambda: warm.taken)  # recover() has asked for the spare, and waits for its last job
+        release.set()
+
+    def kill():
+        threading.Thread(target=let_go, daemon=True).start()
+        crew.kill(team.links[1].address)
+
+    warm.jobs.put((release.wait, 60))  # busy with something else from the start
+    before_sending(team, 1, 50, kill)
+    check(team, reference)
+    assert warm.jobs.qsize() <= 6
+    assert [pause["replayed"] for pause in team.pauses] == [len(QUESTION) + 50]
+    assert team.pauses[0]["method"] == "follow"
+
+
 @pytest.mark.parametrize("method", METHODS)
 def test_a_second_death_straight_after_the_first(make_team, crew, reference, method):
     def listener(event):

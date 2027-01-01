@@ -100,7 +100,9 @@ def tokens_to_replay(setup, method, tokens):
     if method == "replay":
         return tokens
     if method == "follow":
-        return min(tokens, setup.batch)  # at most: we plan for the worst moment
+        # The worst moment for a spare that keeps up. A slow one can be further behind,
+        # and then it reads more. The event `recovered` says how many tokens it really was.
+        return min(tokens, setup.batch)
     if method == "spare":
         return min(tokens, 1)  # the token that was being read when the worker died
     raise ValueError(f"no prediction for method {method!r}")
