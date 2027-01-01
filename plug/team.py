@@ -4,14 +4,16 @@ Coordinator (one conversation) and Line (several at once) are both a Team.
 They only differ in how they send the tokens around.
 """
 
+import secrets
 import threading
 import time
 import traceback
+from contextlib import nullcontext
 
 from transformers import AutoTokenizer
 
-from plug.heartbeat import Link
-from plug.loader import load_config, load_ends, load_stop_tokens
+from plug.heartbeat import Link, WrongModel
+from plug.loader import fingerprint, load_config, load_ends, load_stop_tokens
 from plug.recover import Recovery
 from plug.wire import Closed
 
@@ -36,18 +38,23 @@ class Team:
         self.links = []         # one for each stage
         self.links_so_far = []  # these and all earlier ones, to count the traffic
         self.tokenizer = None
-        self.lock = threading.RLock()  # several threads use the lists and numbers in here
+        self.lock = threading.RLock()        # several threads use the lists and numbers in here
+        self.event_lock = threading.RLock()  # its own lock, because a listener can be slow
+        self.owner = secrets.token_hex(8)    # a random name, so that no other team has the same
+        self.model = fingerprint(model_path)
         self.ends = load_ends(model_path)
         self.stop_tokens = load_stop_tokens(model_path)
         for address in workers:
             try:
-                self.links.append(Link(address, every, patience))
+                self.links.append(self.open_link(address))
+            except WrongModel:
+                self._close_links()
+                raise
             except Closed:
                 self.links.append(None)  # we find somebody else below
                 self.spares.append(tuple(address))
         try:
             self.layers = share_of_each(self.links, load_config(model_path).num_hidden_layers)
-            self.links_so_far += filter(None, self.links)
             # Start higher than any number the workers have seen from an earlier coordinator.
             self.run_number = 1 + max((link.run_number for link in self.links if link), default=0)
             self.recovery = Recovery(self, method, protect, start_local, batch, longest_pause)
@@ -64,6 +71,11 @@ class Team:
         for stage, link in enumerate(self.links):
             self.put_to_work(stage, link)
         self.recovery.arm()
+
+    def open_link(self, address, purpose="stages", timeout=3.0):
+        link = Link(address, self.every, self.patience, purpose, timeout, self.model, self.owner)
+        self.links_so_far.append(link)
+        return link
 
     def traffic(self):
         """Bytes sent and received so far: for the ordinary work, and for keeping a spare warm."""
@@ -129,10 +141,15 @@ class Team:
         return self.tokenizer
 
     def emit(self, kind, **details):
-        """Tell the listener that something happened."""
+        """Tell the listener that something happened.
+
+        One event at a time, so the listener doesn't have to think about
+        threads. Only a `beat` doesn't wait for its turn: if it did, a slow
+        listener would stop the heartbeat, and we would notice deaths too late.
+        """
         event = {"type": kind, "time": time.time(), **details}
         if self.on_event:
-            with self.lock:  # one at a time, so the listener doesn't have to think about threads
+            with nullcontext() if kind == "beat" else self.event_lock:
                 try:
                     self.on_event(event)
                 except Exception:

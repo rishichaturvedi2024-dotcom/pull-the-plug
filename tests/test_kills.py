@@ -47,5 +47,6 @@ def test_kill(make_team, crew, reference, number):
     # It happens while any of the three stages is working on this token, or on the next one.
     before_sending(team, 0, case["token"], accident.happen)
 
-    assert list(team.generate(QUESTION, MAX_NEW)) == reference[0][:MAX_NEW]
-    assert accident.recoveries, "nobody died, so this case tested nothing"
+    answer = list(team.generate(QUESTION, MAX_NEW))
+    accident.check()
+    assert answer == reference[0][:MAX_NEW]

@@ -1,0 +1,20 @@
+repeat,test,patience,seconds,false_alarms,seconds_to_notice,same_tokens
+0,nobody dies,0.3,7.8961841,5,,1
+0,cut,0.3,,,0.3277607,1
+0,nobody dies,1,6.1234296,0,,1
+0,cut,1,,,1.172982,1
+0,nobody dies,3,8.2384028,0,,1
+0,cut,3,,,3.2014802,1
+1,cut,0.3,,,0.3996413,1
+1,nobody dies,1,4.6245866,0,,1
+1,cut,1,,,1.0166044,1
+1,nobody dies,3,4.3556802,0,,1
+1,cut,3,,,3.1870654,1
+1,nobody dies,0.3,4.6596354,0,,1
+2,nobody dies,1,6.088237,0,,1
+2,cut,1,,,1.0510659,1
+2,nobody dies,3,6.4902483,0,,1
+2,cut,3,,,3.0482423,1
+2,nobody dies,0.3,6.7270538,3,,1
+2,cut,0.3,,,0.3341305,1
+

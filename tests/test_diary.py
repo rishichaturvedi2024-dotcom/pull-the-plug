@@ -6,16 +6,18 @@
 import json
 import os
 import random
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from plug.coordinator import Coordinator
-from plug.diary import Diary
+from plug.diary import Diary, name_of
 from plug.line import Line
 from plug.local import family, stop
 from tests.tiny_model import QUESTION, WORDS, library_answer
@@ -160,6 +162,22 @@ def test_text_and_a_second_look(tmp_path):
         assert diary.history()[0]["finished"] is None
         diary.finish(number)
         assert diary.unfinished() == [] and diary.history()[0]["words"] == "Because é🌍"
+
+
+def test_two_programs_with_one_diary(tmp_path):
+    """The second one must leave a conversation alone while the first one still writes it."""
+    other = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    with Diary(tmp_path / "diary.db") as first, Diary(tmp_path / "diary.db") as second:
+        first.program = name_of(psutil.Process(other.pid))
+        number = first.begin(None, [1], 9, False)
+        first.write(number, 5)
+        assert second.unfinished() == []
+        other.communicate()  # the first program ends, and the second one takes over
+        assert [entry["tokens"] for entry in second.unfinished()] == [[5]]
+        second.write(number, 6)
+        with pytest.raises(sqlite3.IntegrityError):
+            first.write(number, 7)
+        assert second.history()[0]["tokens"] == [5, 6]
 
 
 def test_several_threads(tmp_path):

@@ -89,6 +89,9 @@ def raw(header, body=b""):
     raw({"type": "run", "shape": [-1, -2], "size": 8}, b"12345678"),
     raw({"type": "run", "shape": [1, 200_000_000], "size": 800_000_000}),
     raw({"type": "run", "shape": "abc", "size": 0}),
+    raw({"type": "run", "shape": [0, 10**30], "size": 0}),
+    raw({"type": "run", "shape": [True, 2], "size": 8}),
+    struct.pack(">I", 60000) + b"[" * 60000,
 ])
 def test_nonsense_is_refused(pair, message):
     pair[0].sendall(message)

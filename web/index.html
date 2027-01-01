@@ -497,9 +497,11 @@ input::placeholder { color: var(--ink-soft); opacity: 1; }
 
     <div class="examples">
       <p>Or try one of these:</p>
-      <button class="example" type="button">Why is the sky blue?</button>
-      <button class="example" type="button">How does a ceiling fan cool a room?</button>
-      <button class="example" type="button">Why do we need sleep?</button>
+      <!-- The full question asks for a few sentences. Without that, this small model writes
+           long lists and is cut off. -->
+      <button class="example" type="button" data-question="In a few sentences, why do we need sleep?">Why do we need sleep?</button>
+      <button class="example" type="button" data-question="In a few sentences, how do plants make food?">How do plants make food?</button>
+      <button class="example" type="button" data-question="In a few sentences, what is a language model?">What is a language model?</button>
       <button class="button ask-three" type="button">Ask all three at once</button>
     </div>
   </section>
@@ -875,10 +877,10 @@ byId("form").onsubmit = (event) => {
   ask(byId("question").value);
 };
 for (const button of examples) {
-  button.onclick = () => ask(button.textContent);
+  button.onclick = () => ask(button.dataset.question);
 }
 for (const button of document.querySelectorAll(".ask-three")) {
-  button.onclick = () => askMany(examples.map((each) => each.textContent), byId("ask-notice"));
+  button.onclick = () => askMany(examples.map((each) => each.dataset.question), byId("ask-notice"));
 }
 byId("again").onclick = () => {
   const questions = picture.talks.map((talk) => talk.question);

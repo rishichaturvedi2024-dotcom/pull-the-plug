@@ -166,8 +166,8 @@ class Recovery:
         cold = "restart" if self.method == "restart" else "replay"
         try:
             return find_worker(self.team, stage), {}, cold
-        except Closed:
-            pass
+        except Closed as problem:
+            trouble = str(problem)
         if self.warm and stage != self.protect:
             # Nobody else is left, so the warm spare has to change jobs.
             link, _ = self.warm.take()
@@ -176,7 +176,7 @@ class Recovery:
                 self.team.release(link.address)
                 return find_worker(self.team, stage), {}, cold
         if not self.start_local:
-            raise Closed("no spare worker answers")
+            raise Closed(trouble)
         try:
             address = self.start_local(*self.team.layers[stage])
         except Exception as problem:

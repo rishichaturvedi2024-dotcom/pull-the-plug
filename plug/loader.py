@@ -6,6 +6,8 @@ use for the others, so it never reads them. That is why a model that is too
 big for one laptop can still fit on three.
 """
 
+import hashlib
+import json
 from pathlib import Path
 
 import torch
@@ -28,6 +30,26 @@ def load_config(path):
     return config
 
 
+def fingerprint(path):
+    """A short text that is the same for the same model, and different for any other.
+
+    Two models can have exactly the same shape. A worker with the wrong one
+    would answer without an error, only with wrong words. Reading every byte
+    would take long, so we look at 64 small pieces of each file.
+    """
+    seen = hashlib.sha256()
+    config = json.loads((Path(path) / "config.json").read_text(encoding="utf-8"))
+    seen.update(json.dumps(config, sort_keys=True).encode("utf-8"))
+    for file in sorted(Path(path).glob("*.safetensors")):
+        size = file.stat().st_size
+        seen.update(str(size).encode())
+        with open(file, "rb") as data:
+            for piece in range(64):
+                data.seek(size * piece // 64)
+                seen.update(data.read(1024))
+    return seen.hexdigest()[:16]
+
+
 def load_stop_tokens(path):
     """The tokens that mean "the answer is finished"."""
     if (Path(path) / "generation_config.json").is_file():
@@ -42,10 +64,8 @@ def load_stop_tokens(path):
 def load_layers(path, first, last):
     """Layers `first` to `last`, both included, filled with their trained numbers."""
     config = load_config(path)
-    if not 0 <= first <= last < config.num_hidden_layers:
-        raise ValueError(f"layers {first}-{last} do not exist, the model has 0-{config.num_hidden_layers - 1}")
     layers = []
-    for number in range(first, last + 1):
+    for number in layer_numbers(config, first, last):
         # "meta" builds the layer without giving it any memory. The real
         # numbers are about to come from the file, so filling it with random
         # ones first would only waste time.
@@ -56,6 +76,12 @@ def load_layers(path, first, last):
         layer.load_state_dict(read_tensors(path, f"model.layers.{number}."), assign=True)
         layers.append(layer.eval())
     return layers
+
+
+def layer_numbers(config, first, last):
+    if not 0 <= first <= last < config.num_hidden_layers:
+        raise ValueError(f"layers {first}-{last} do not exist, the model has 0-{config.num_hidden_layers - 1}")
+    return range(first, last + 1)
 
 
 def load_ends(path):
@@ -82,8 +108,10 @@ class Ends:
     @torch.no_grad()
     def scores(self, grid):
         """One score per word in the vocabulary, for the word that comes after the last token."""
-        last_token = self.norm(grid[:, -1:])
-        return functional.linear(last_token, self.output_table)[0, 0]
+        last_token = self.norm(grid[:, -1:])[0, 0]
+        # Table times vector. The library's `linear` gives the same numbers,
+        # but it copies the whole table, 500 MB, for every single word.
+        return self.output_table @ last_token
 
 
 def read_tensors(path, prefix):

@@ -14,7 +14,6 @@ spare. `follow` sends only what is in the log anyway, and only once.
 import queue
 import threading
 
-from plug.heartbeat import Link
 from plug.wire import Closed
 
 LONGEST_QUEUE = 64  # jobs that may wait for a slow warm spare
@@ -27,21 +26,21 @@ KNOCK = 0.5
 
 def find_worker(team, stage, purpose="stages"):
     """The first spare that answers and can load the layers of this stage."""
+    trouble = "there is none"
     for address in list(team.spares):
         if team.reserve(address):  # if not, another thread is just talking to it
             try:
                 return hire(team, address, stage, purpose)
-            except Closed:
-                pass  # try the next one
-    raise Closed("no spare worker answers")
+            except Closed as problem:
+                trouble = problem  # try the next one
+    raise Closed(f"no spare worker can help: {trouble}")
 
 
 def hire(team, address, stage, purpose="stages"):
     """Connect to a spare that we have reserved, and let it load the layers of this stage."""
     link = None
     try:
-        link = Link(address, team.every, team.patience, purpose, timeout=KNOCK)
-        team.links_so_far.append(link)
+        link = team.open_link(address, purpose, KNOCK)
         if link.layers != team.layers[stage]:
             link.load(team.layers[stage])
         return link
@@ -108,13 +107,14 @@ class WarmSpare:
     # Everything below runs in our own thread.
 
     def _work(self):
+        tried = set(self.team.spares)  # now, because somebody may add one while we search
         try:
             self.link = find_worker(self.team, self.stage, "spare")
         except Closed:
-            self.useless = set(self.team.spares)
+            self.useless = tried
             return
         try:
-            if self.link.run_number > self.team.run_number:
+            if self.link.run_number >= self.team.run_number:
                 self.team.next_run(self.link.run_number)  # or it would refuse our messages as old
             while True:
                 job, *details = self.jobs.get()

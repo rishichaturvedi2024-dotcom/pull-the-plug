@@ -1,0 +1,16 @@
+{
+  "system": "Windows",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "cores": 4,
+  "real_cores": 2,
+  "ram_gb": 17.2,
+  "os": "Windows-2025Server-10.0.26100-SP0",
+  "python": "3.13.17",
+  "torch": "2.16.0+cpu",
+  "transformers": "5.27.1",
+  "model": "qwen2, 24 layers of width 896",
+  "threads": 2,
+  "repeats": 3,
+  "quick": false,
+  "date": "2027-01-01T01:13"
+}

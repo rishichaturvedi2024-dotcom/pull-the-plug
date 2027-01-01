@@ -175,9 +175,11 @@ def test_the_reader_stops_early(make_line, crew, answers, method):
             next(reading)
         if victim:
             crew.kill(line.links[victim].address)
+        before = len(of_type(line, "done"))
         reading.close()
-        assert len(of_type(line, "done")) >= len(QUESTIONS)
+        assert len(of_type(line, "done")) - before == len(QUESTIONS)
         assert line.generate_many(QUESTIONS, MAX_NEW) == answers
+    assert [pause["stage"] for pause in line.pauses] == [1]
 
 
 def test_giving_up_is_an_error_and_not_a_wait_for_ever(make_line, crew, answers):
@@ -245,5 +247,6 @@ def test_kill(make_line, crew, answers, number):
         at_token(line, case["token"], accident.happen)
     else:
         accident.happen()
-    assert line.generate_many(QUESTIONS, MAX_NEW) == answers
-    assert accident.recoveries, "nobody died, so this case tested nothing"
+    got = line.generate_many(QUESTIONS, MAX_NEW)
+    accident.check()
+    assert got == answers

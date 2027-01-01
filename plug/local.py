@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import threading
+from contextlib import suppress
 from pathlib import Path
 
 import psutil
@@ -29,6 +30,7 @@ class LocalCluster:
         self.threads = threads
         self.programs = []    # every program we started, so we can stop them all
         self.by_address = {}  # (host, port) -> program
+        self.families = {}    # (host, port) -> its processes, see family() below
         self.closed = False
         self.lock = threading.Lock()
         ranges = share_out(load_config(model_path).num_hidden_layers, stages)
@@ -52,17 +54,19 @@ class LocalCluster:
 
     def kill(self, address):
         """Pull the plug: the program is gone at once and its connections close."""
-        for process in family(self.by_address[tuple(address)]):
+        for process in self.families[tuple(address)]:
             stop(process)
 
     def freeze(self, address):
         """Silent, but not gone: its connections stay open. A sleeping laptop looks like this."""
-        for process in family(self.by_address[tuple(address)]):
-            process.suspend()
+        for process in self.families[tuple(address)]:
+            with suppress(psutil.NoSuchProcess):
+                process.suspend()
 
     def wake(self, address):
-        for process in family(self.by_address[tuple(address)]):
-            process.resume()
+        for process in self.families[tuple(address)]:
+            with suppress(psutil.NoSuchProcess):
+                process.resume()
 
     def close(self):
         with self.lock:
@@ -107,6 +111,8 @@ class LocalCluster:
         threading.Thread(target=program.stdout.read, daemon=True).start()
         address = (HOST, int(words[1]))
         self.by_address[address] = program
+        # Looking for child programs is slow on Windows, so we do it now and not when we pull the plug.
+        self.families[address] = family(program)
         return address
 
 

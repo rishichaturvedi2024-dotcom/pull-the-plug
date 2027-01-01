@@ -1,0 +1,20 @@
+repeat,question,method,kill_at,tokens,difference_before,difference_after,smallest_lead,same_tokens
+0,What is the capital of France?,restart,2,8,0.0,2.62e-05,2.7982273,1
+0,Explain recursion to a ten-year-old.,replay,6,32,0.0,2.19e-05,0.0798454,1
+0,Write a short poem about rain.,spare,11,32,0.0,0.0,0.031353,1
+0,Write Python code to reverse a list.,follow,27,32,0.0,2.53e-05,0.0728683,1
+0,Say good morning in Hindi and Arabic.,auto,30,32,0.0,1.72e-05,0.0903606,1
+0,How fast is 60 km in 45 minutes?,restart,2,32,0.0,4.29e-05,0.0280857,1
+1,What is the capital of France?,replay,5,8,0.0,1.81e-05,2.7982273,1
+1,Explain recursion to a ten-year-old.,spare,27,32,0.0,0.0,0.0798454,1
+1,Write a short poem about rain.,follow,5,32,0.0,1.96e-05,0.031353,1
+1,Write Python code to reverse a list.,auto,11,32,0.0,3.05e-05,0.0728683,1
+1,Say good morning in Hindi and Arabic.,restart,15,32,0.0,4.29e-05,0.0903606,1
+1,How fast is 60 km in 45 minutes?,replay,25,32,0.0,3.77e-05,0.0280857,1
+2,What is the capital of France?,spare,1,8,0.0,0.0,2.7982273,1
+2,Explain recursion to a ten-year-old.,follow,5,32,0.0,2.19e-05,0.0798454,1
+2,Write a short poem about rain.,auto,1,32,0.0,1.91e-05,0.031353,1
+2,Write Python code to reverse a list.,restart,7,32,0.0,3.72e-05,0.0728683,1
+2,Say good morning in Hindi and Arabic.,replay,15,32,0.0,2.41e-05,0.0903606,1
+2,How fast is 60 km in 45 minutes?,spare,8,32,0.0,0.0,0.0280857,1
+

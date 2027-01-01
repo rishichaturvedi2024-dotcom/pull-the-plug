@@ -10,16 +10,16 @@ import pytest
 import torch
 
 from plug.coordinator import Coordinator
-from plug.heartbeat import Heartbeat
+from plug.heartbeat import Heartbeat, Link, WrongModel
 from plug.local import LocalCluster
 from plug.log import Log
 from plug.recover import CannotRecover
 from plug.spare import WarmSpare
 from plug.team import Speller
-from plug.wire import connect, receive, send
+from plug.wire import Closed, connect, receive, send
 from plug.worker import Worker, serve
 from tests.conftest import before_sending, wait_until
-from tests.tiny_model import QUESTION, WIDTH, save_tiny_model
+from tests.tiny_model import QUESTION, WIDTH, library_answer, save_tiny_model
 
 METHODS = ["restart", "replay", "spare", "follow", "auto"]
 
@@ -308,6 +308,7 @@ def test_a_new_warm_spare_catches_up(make_team, crew, reference):
     before_sending(team, 1, 10, lambda: crew.kill(first))
 
     def add_a_spare_like_the_dashboard():
+        wait_until(lambda: not team.recovery.warm.working())  # it knocked on the dead one's door first
         team.spares.append(second)
 
     before_sending(team, 1, 15, add_a_spare_like_the_dashboard)
@@ -361,6 +362,19 @@ def test_traffic(make_team, reference):
         assert grids < traffic["stages"] < grids + 180 * 2 * 400  # the rest is headers
     assert bytes_for_spare["replay"] == 0
     assert 0 < bytes_for_spare["follow"] < bytes_for_spare["spare"]
+
+
+def test_a_spare_that_arrives_during_the_search_is_not_useless(make_team, monkeypatch):
+    team = make_team()
+
+    def find_nobody(team, stage, purpose):
+        team.spares.append("just arrived")
+        raise Closed("nobody")
+
+    monkeypatch.setattr("plug.spare.find_worker", find_nobody)
+    warm = WarmSpare(team, 1, 16)
+    wait_until(lambda: not warm.working())
+    assert set(team.spares) - warm.useless == {"just arrived"}
 
 
 # Stopping early
@@ -512,6 +526,108 @@ def test_late_answers_are_thrown_away(crew, reference):
             check(team, reference)
             assert team.pauses == []
             team.close()
+
+
+# Alive, but of no use
+
+
+class HalfDead(WorkerInHere):
+    """After ten requests nothing gets through on the work connection, and nobody says goodbye."""
+
+    def _listen(self):
+        work, _ = self.server.accept()
+        threading.Thread(target=self._answer_ten, args=(work,), daemon=True).start()
+        super()._listen()
+
+    def _answer_ten(self, sock):
+        self.socks.append(sock)
+        for _ in range(10):
+            for answer in self.worker.answer(*receive(sock)):
+                send(sock, *answer)
+
+
+def check_with_middle(crew, reference, middle, reason):
+    """Run with this worker as stage 1. It must be given up for this reason, and the words must be right."""
+    first, _, third, spare, *_ = crew.ready()
+    events = []
+    team = Coordinator(crew.model_path, [first, middle.address, third], [spare], on_event=events.append)
+    with closing(team):
+        check(team, reference)
+    assert [event["reason"] for event in events if event["type"] == "dead"] == [reason]
+
+
+def test_the_work_is_lost_but_the_heart_beats(crew, reference):
+    check_with_middle(crew, reference, HalfDead(crew.model_path, (2, 3)), "lost")
+
+
+def test_a_worker_that_never_finishes(crew, reference, monkeypatch):
+    monkeypatch.setattr("plug.heartbeat.LONGEST_JOB", 2)
+    stuck = WorkerInHere(crew.model_path, (2, 3))
+    with stuck.worker.lock:
+        check_with_middle(crew, reference, stuck, "stuck")
+
+
+def test_an_error_in_the_heartbeat_counts_as_a_death(monkeypatch):
+    monkeypatch.setattr("plug.heartbeat.connect", lambda *more, **options: 1 / 0)
+    monkeypatch.setattr(threading, "excepthook", lambda problem: None)
+    heart = Heartbeat(("127.0.0.1", 1))
+    wait_until(lambda: not heart.alive())
+
+
+def test_a_slow_listener_does_not_stop_the_heartbeat(make_team):
+    release = threading.Event()
+    team = make_team(on_event=lambda event: event["type"] == "slow" and release.wait(60))
+    threading.Thread(target=team.emit, args=("slow",), daemon=True).start()
+    wait_until(lambda: of_type(team, "slow"))
+    before = len(of_type(team, "beat"))
+    wait_until(lambda: len(of_type(team, "beat")) > before + 5)
+    release.set()
+
+
+def test_another_model_is_refused(crew, reference, tmp_path):
+    """Same shape, other numbers. Without a check it would answer, and only the words would be wrong."""
+    save_tiny_model(tmp_path, seed=2)
+    first, second, third, *_ = crew.ready()
+    stranger = WorkerInHere(tmp_path)
+    with pytest.raises(WrongModel, match="different model"):
+        Coordinator(crew.model_path, [stranger.address, second, third])
+    team = Coordinator(crew.model_path, [first, second, third], [stranger.address], patience=0.2)
+    with closing(team):
+        before_sending(team, 1, 10, lambda: crew.kill(second))
+        with pytest.raises(CannotRecover):
+            write(team)
+
+
+def test_two_coordinators_do_not_mix_their_answers(crew, reference):
+    """Both know the same workers. They steal them from each other, but each gets its own words."""
+    workers = crew.ready()[:3]
+    other = [token + 50 for token in QUESTION]
+    others_answer = library_answer(crew.model_path, other, 20)[0]
+    one, two = (Coordinator(crew.model_path, workers, patience=5.0) for _ in range(2))
+    with closing(one), closing(two):
+        answers = zip(one.generate(QUESTION, 20), two.generate(other, 20))
+        mine, theirs = map(list, zip(*answers))
+    assert mine == reference[0][:20]
+    assert theirs == others_answer
+
+
+def test_a_stranger_at_this_address():
+    """Something else listens there, and it sends back whatever it gets."""
+    def echo():
+        with suppress(OSError):
+            while True:
+                sock, _ = server.accept()
+                threading.Thread(target=send_back, args=(sock,), daemon=True).start()
+
+    def send_back(sock):
+        with suppress(OSError):
+            while data := sock.recv(65536):
+                sock.sendall(data)
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        threading.Thread(target=echo, daemon=True).start()
+        with pytest.raises(Closed):
+            Link(server.getsockname(), every=0.2, patience=1.0)
 
 
 # Heartbeat and log on their own

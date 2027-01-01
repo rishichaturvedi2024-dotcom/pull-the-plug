@@ -1,13 +1,133 @@
 # Pull the Plug
 
-One language model, split over several laptops. Unplug one in the middle of an answer, and the sentence still finishes with exactly the same words.
+[![tests](https://github.com/rishichaturvedi2024-dotcom/pull-the-plug/actions/workflows/tests.yml/badge.svg)](https://github.com/rishichaturvedi2024-dotcom/pull-the-plug/actions/workflows/tests.yml)
 
-Work in progress: measurements and pictures are on their way.
+One language model, split over several programs or laptops. Kill one in the middle of a sentence, and the answer goes on, word for word the same.
+
+![Worker 2 was unplugged while the model was writing. A spare took over after 0.16 seconds and the text is unchanged.](docs/pictures/finished.png)
+
+The small orange plug in the text marks the spot where worker 2 was killed.
+
+## Results
+
+Qwen2.5-0.5B-Instruct on a Windows computer without a graphics card. One of three workers is killed after 300 written tokens.
+
+| | This project | Compared with | Change |
+| --- | --- | --- | --- |
+| Pause after a worker dies | 0.11 s | 0.78 s when the spare first has to replay everything | **86% shorter** |
+| | | 2.01 s when everything restarts | **95% shorter** |
+| Extra traffic to keep a spare ready | 3.6 KB per token | 16.7 KB when the worker's memory is copied | **78% less** |
+| Speed with 6 conversations | 15.5 tokens per second | 7.6 when the same workers take one at a time | **2 times as fast** |
+| Memory of the largest program | 0.89 GB | 2.35 GB for the whole model in one program | **62% less** |
+
+Of all measured runs that wrote text, 237 on Windows and 237 on Linux, **none wrote a different word** than the original library does without any failure.
+
+These are medians of 3 runs. One of the three pauses with a spare was 0.63 s, because the spare was busy at that moment. The Linux numbers are similar. The raw data is in [`bench/results`](bench/results) and all charts are in [`bench/pictures`](bench/pictures).
+
+## How it works
+
+```mermaid
+flowchart LR
+    Q[Question] --> C[Coordinator]
+    C <-->|3.5 KB per token| W1[Worker 1<br>layers 1 to 8]
+    C <-->|3.5 KB| W2[Worker 2<br>layers 9 to 16]
+    C <-->|3.5 KB| W3[Worker 3<br>layers 17 to 24]
+    C -->|the same input, 16 tokens at a time| S[Spare<br>layers 9 to 16]
+    C --> L[(Log in memory)]
+    C --> D[(Diary, SQLite)]
+```
+
+A worker builds up a memory of the conversation (the KV cache). When it dies, that memory is gone. But the coordinator wrote down every input it ever sent to that worker. Give the same inputs to another worker with the same layers, and it ends up with the same memory.
+
+There are five ways to recover, so they can be compared:
+
+| Method | What happens | Pause | Extra traffic |
+| --- | --- | --- | --- |
+| `restart` | every worker starts again | longest | none |
+| `replay` | a new worker reads the log after the death | grows with the conversation | none |
+| `spare` | a spare gets a copy of the worker's memory after each token | shortest | most |
+| **`follow`** | a spare reads the log along with the worker, 16 tokens at a time | short | little |
+| `auto` | like `replay` while a replay would be quick, then like `follow` | short enough | none for short conversations |
+
+`follow` sends the inputs instead of the memory, because they are much smaller: 3.5 KB per token instead of 8 KB, and only once instead of twice. The spare has nothing else to do, so it can work out the memory itself. Databases do something similar and call it log shipping.
+
+More about it:
+
+- **A dead worker and a slow one look the same from outside.** A heartbeat on its own connection asks five times per second. One second of silence counts as dead.
+- **A worker that was only asleep can come back.** Every message carries a run number, so its old answers are refused.
+- **The coordinator can die too.** Every token is saved in an SQLite database before it is shown. After a restart, the answer is finished from the next word.
+- **Several conversations run like an assembly line.** While worker 3 has one, worker 2 works on the next.
+
+![Three questions answered at the same time, all of them through the same failure](docs/pictures/three-answers.png)
+
+## Try it
+
+You need Python 3.13 and about 8 GB of memory. On Windows, double-click `start.bat`. It installs everything, downloads the model (1 GB) and opens the page.
+
+By hand, or on Linux:
 
 ```
+git clone https://github.com/rishichaturvedi2024-dotcom/pull-the-plug
+cd pull-the-plug
+python -m venv .venv
+.venv\Scripts\activate              (Linux: source .venv/bin/activate)
 pip install -r requirements.txt
-python -c "from huggingface_hub import snapshot_download as d; d('Qwen/Qwen2.5-0.5B-Instruct', local_dir='model')"
-python -m plug.demo
+hf download Qwen/Qwen2.5-0.5B-Instruct --local-dir model
+python -m web.server
 ```
 
-How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+Then open http://127.0.0.1:8000, ask something and pull a plug.
+
+Without the web page, `python -m plug.demo` asks a question twice, kills a worker the second time and compares the words. Try `--freeze`, `--kill 0` or `--method replay`.
+
+**On several laptops** in the same trusted network, start a worker on each:
+
+```
+python -m plug.worker --model model --layers 8-15 --port 9102 --host 0.0.0.0
+```
+
+and give the addresses to the page:
+
+```
+python -m web.server --workers 127.0.0.1:9101,192.168.1.20:9102,127.0.0.1:9103
+```
+
+## How I checked it
+
+`python -m pytest` starts real worker processes with a tiny random model, kills or freezes them at random moments, and compares every token with the original library. That includes deaths while the question is being read, two in a row, a replacement that dies during the recovery, and a killed coordinator. GitHub runs 100 random cases for one conversation and 100 for several, on Windows and Linux, with every push.
+
+To repeat the measurements (about 45 minutes):
+
+```
+python -m bench.run --model model
+python -m bench.charts bench/results/windows
+```
+
+![Pause after a worker dies, for conversations of different lengths](bench/pictures/windows/pause.png)
+
+![What has to be sent to keep a spare ready](bench/pictures/windows/traffic.png)
+
+## Limits
+
+- This small model fits into one computer, and there you don't need to split it. Splitting is for models that don't fit. I used a small one so that hundreds of runs are possible.
+- All programs together need 43% more memory than the library, because each one loads PyTorch.
+- For the speed test, each program could use one processor core, as if it were a laptop of its own. So the split model had more cores in total. It makes a single answer no faster.
+- On a slow network it gets slow: with 50 ms delay each way, a token takes 3.3 times as long.
+- The words stay the same because the most likely token always wins. The scores themselves change by up to 0.00005 after a recovery, since reading many tokens at once rounds differently. In these runs the best token was always at least 0.028 ahead. In theory, a closer tie could go the other way.
+- There is no password and no encryption. Use it only in a network you trust.
+- If the computer with the diary is lost for good, unfinished answers are lost too.
+
+## What already existed
+
+Splitting a model over home computers and replaying the inputs after a failure was done by [Petals](https://github.com/bigscience-workshop/petals). Copying the memory to a second machine is also a known method. Here I combined the two ideas (`follow`), let the program decide when it is worth it (`auto`), and measured all methods against each other under the same conditions.
+
+## The files
+
+| | |
+| --- | --- |
+| [`plug/`](plug) | the engine, one job per file |
+| [`web/`](web) | the page with the sockets and its server |
+| [`bench/`](bench) | the experiments, and a fake bad network |
+| [`tests/`](tests) | the tests |
+| [`lessons/`](lessons) | four small steps from "write a sentence" to "split it and give it a memory" |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | how the parts work together, in detail |

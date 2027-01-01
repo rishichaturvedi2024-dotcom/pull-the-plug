@@ -23,17 +23,23 @@ ANSWER = ("A ceiling fan does not make the air colder. It moves the air over you
           "moving air carries away the warm, damp layer that sits around your body. Sweat then "
           "dries faster, and drying takes heat with it, so you feel cooler. In an empty room a "
           "fan changes nothing, which is why it makes sense to switch it off when you leave.")
+# The examples on the page, with answers like the ones the real model gives.
 OTHER_ANSWERS = {
-    "Why is the sky blue?":
-        "Sunlight looks white, but it is a mixture of all colours. On its way down it meets the "
-        "tiny gas molecules of the air, and they scatter blue light far more than red light. So "
-        "blue reaches your eyes from every part of the sky, and the sun itself looks a little "
-        "yellow. In the evening the light travels a longer way, the blue is lost, and red is left.",
-    "Why do we need sleep?":
-        "While you sleep, your brain sorts what happened during the day and stores what is worth "
-        "keeping. It also washes out waste that collects between its cells. Your muscles repair "
-        "themselves, and hormones that control hunger and growth get back in balance. After one "
-        "bad night you react slowly, and after many your body fights illness less well.",
+    "In a few sentences, why do we need sleep?":
+        "Sleep is essential for our physical and mental health. It helps us recover from the day's "
+        "activities, repair damaged cells, and maintain our immune system. Sleep also plays a crucial "
+        "role in memory, learning, and solving problems. Without enough sleep, we may feel tired and "
+        "think more slowly.",
+    "In a few sentences, how do plants make food?":
+        "Plants make food through a process called photosynthesis. During this process, plants absorb "
+        "sunlight, water, and carbon dioxide from the air and convert them into glucose, a simple sugar "
+        "that serves as the plant's energy source. The plant uses it to grow, and it also produces "
+        "oxygen as a byproduct.",
+    "In a few sentences, what is a language model?":
+        "A language model is a type of artificial intelligence that can generate language like a human, "
+        "based on a given input. It is designed to respond to questions, and can produce correct and "
+        "coherent sentences. Language models are used in chatbots, virtual assistants, and translation "
+        "systems.",
 }
 OURS, LIVE = "http://127.0.0.1:8000", "ws://127.0.0.1:8000/live"
 
@@ -388,7 +394,7 @@ def test_changing_the_method(browser, demo):
     assert demo.doing is None
 
 
-THREE = ["Why is the sky blue?", "How does a ceiling fan cool a room?", "Why do we need sleep?"]
+THREE = list(OTHER_ANSWERS)
 
 
 def ask_three(browser, demo):

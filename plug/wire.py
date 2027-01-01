@@ -71,15 +71,16 @@ def send(sock, header, grid=None, alive=None):
     return len(message)
 
 
-def receive(sock, alive=None):
+def receive(sock, alive=None, on_data=None):
     """Wait for one message and return (header, grid). The grid is None if there was none.
 
     We add one thing to the header: "bytes", the size of the whole message.
+    `on_data` is called each time some bytes arrive.
     """
-    length = struct.unpack(">I", read_exactly(sock, 4, alive))[0]
+    length = struct.unpack(">I", read_exactly(sock, 4, alive, on_data))[0]
     if length > MAX_HEADER:
         raise Closed(f"refused a header of {length} bytes")
-    head = read_exactly(sock, length, alive)
+    head = read_exactly(sock, length, alive, on_data)
     try:
         header = json.loads(head.decode("utf-8"))
         shape = header["shape"]
@@ -87,11 +88,12 @@ def receive(sock, alive=None):
         # Check the promise before we read: a bad message could ask for all our memory.
         if header["size"] != size or size > MAX_BODY or not isinstance(header["type"], str):
             raise ValueError(f"shape {shape} does not fit size {header['size']}")
-    except (ValueError, KeyError, TypeError) as problem:
+        grid = None if shape is None else torch.empty(shape)  # also refuses impossible shapes
+    except Exception as problem:  # there are many ways to write nonsense
         raise Closed(f"refused a message ({problem!r})") from problem
-    body = read_exactly(sock, size, alive)
+    body = read_exactly(sock, size, alive, on_data)
     header["bytes"] = 4 + length + size
-    return header, None if shape is None else bytes_to_grid(body, shape)
+    return header, grid if grid is None else bytes_to_grid(body, shape)
 
 
 def body_size(shape):
@@ -103,7 +105,7 @@ def body_size(shape):
     return 4 * math.prod(shape)
 
 
-def read_exactly(sock, count, alive):
+def read_exactly(sock, count, alive, on_data=None):
     """Read exactly `count` bytes. They can arrive in any number of pieces."""
     data = bytearray(count)
     view = memoryview(data)
@@ -119,6 +121,8 @@ def read_exactly(sock, count, alive):
         if got == 0:  # this is how a socket says "the other side hung up"
             raise Closed("the other side closed the connection")
         filled += got
+        if on_data:
+            on_data()
     return data
 
 

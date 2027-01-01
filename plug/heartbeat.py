@@ -8,13 +8,18 @@ looks exactly like a worker that is just busy.
 So we ask "are you there?" a few times per second, on a connection of its own.
 A busy worker still answers. After `patience` seconds without an answer, we
 declare it dead.
+
+There is a third way, and it is rare: the worker answers our pings, but the
+work we sent never arrived, or it got stuck. So each answer also says if the
+worker is busy. If we wait for an idle worker, our work is lost.
 """
 
-import select
 import threading
 import time
 
-from plug.wire import Closed, connect, receive, send
+from plug.wire import TRY_FOR, Closed, connect, receive, send
+
+LONGEST_JOB = 120  # seconds. Even reading a very long log takes less.
 
 
 class Heartbeat:
@@ -24,7 +29,9 @@ class Heartbeat:
         self.patience = patience
         self.on_beat = on_beat
         self.on_dead = None
-        self.reason = None  # becomes "closed" or "silent"
+        self.reason = None  # becomes "closed", "silent", "lost" or "stuck"
+        self.idle_since = None  # the worker has said "I am idle" ever since this moment ...
+        self.idle_until = None  # ... and until this one. None if it is busy
         self.stopped = False
         self.asked = time.perf_counter()
         self.lock = threading.Lock()
@@ -60,23 +67,46 @@ class Heartbeat:
                 while not self.stopped:
                     number += 1
                     self._ask(sock, number)
-                    # Rest until the next question. A worker never speaks
-                    # first, so if something arrives now it is the goodbye.
-                    something_arrived, _, _ = select.select([sock], [], [], self.every)
-                    if something_arrived:
-                        raise Closed("the worker hung up")
+                    self._rest(sock)
         except Closed:
             self.declare_dead("closed" if self._patient() else "silent")
+        except Exception:
+            # Without this thread nobody would notice a death any more.
+            self.declare_dead("closed")
+            raise
+
+    def _rest(self, sock):
+        """Wait until the next question is due."""
+        sock.settimeout(self.every)
+        try:
+            # A worker never speaks first, so if something arrives now it is the goodbye.
+            sock.recv(1)
+            raise Closed("the worker hung up")
+        except TimeoutError:
+            sock.settimeout(TRY_FOR)
+        except OSError as problem:
+            raise Closed(f"the worker hung up ({problem})") from problem
 
     def _ask(self, sock, number):
         self.asked = time.perf_counter()
         send(sock, {"type": "ping", "n": number}, alive=self._patient)
-        receive(sock, alive=self._patient)
+        pong, _ = receive(sock, alive=self._patient)
+        if pong["type"] != "pong" or pong.get("n") != number:
+            raise Closed("this is not one of our workers")
+        if pong.get("busy") is not None:
+            self.idle_since = self.idle_until = None
+        else:
+            self.idle_since = self.idle_since or self.asked
+            self.idle_until = self.asked
         if self.on_beat and not self.stopped:
             self.on_beat(1000 * (time.perf_counter() - self.asked))
 
     def _patient(self):
         return time.perf_counter() - self.asked < self.patience and not self.stopped
+
+
+class WrongModel(Closed):
+    """This worker is healthy, but it would give wrong answers."""
 
 
 class Link:
@@ -85,13 +115,19 @@ class Link:
     `purpose` is "stages" for ordinary work and "spare" while the worker is
     kept ready for a death. We count the bytes for each apart, so we can see
     what being prepared costs.
+
+    `model` is the fingerprint of our model: a worker with another one is
+    refused. `owner` is the name of our team, so that a worker can tell two
+    coordinators apart.
     """
 
-    def __init__(self, address, every, patience, purpose="stages", timeout=3.0):
+    def __init__(self, address, every, patience, purpose="stages", timeout=3.0, model=None, owner=None):
         self.address = tuple(address)
         self.purpose = purpose
         self.traffic = {"stages": 0, "spare": 0}
+        self.owner = owner
         self.closed = False
+        self.quiet_since = time.perf_counter()  # when we last heard anything on this connection
         self.sock = connect(self.address, timeout)
         self.heartbeat = Heartbeat(self.address, every, patience)
         try:
@@ -99,6 +135,9 @@ class Link:
         except Closed:
             self.close()
             raise
+        if model and ready.get("model") != model:
+            self.close()
+            raise WrongModel(f"worker {self.address[0]}:{self.address[1]} has a different model in its folder")
         self.layers = ready["layers"]
         self.run_number = ready["run"]
 
@@ -110,16 +149,16 @@ class Link:
 
     def start(self, run, talk=0):
         """Empty the worker's memory, for a new conversation."""
-        self._ask({"type": "start", "run": run, "layers": self.layers, "talk": talk}, "started")
+        self._ask({"type": "start", **self._from_us(run, talk)}, "started")
 
     def forget(self, run, talk=0):
         """This conversation is over, so its memory can go."""
-        self._ask({"type": "forget", "run": run, "layers": self.layers, "talk": talk}, "forgotten")
+        self._ask({"type": "forget", **self._from_us(run, talk)}, "forgotten")
 
     def read(self, run, position, grid, talk=0, want_memory=False, want_output=True):
         """Let the worker read new tokens. Returns its output and its new memory, or None for each."""
         about = {"run": run, "position": position}
-        question = {"type": "run", **about, "layers": self.layers, "talk": talk,
+        question = {"type": "run", **self._from_us(run, talk), "position": position,
                     "want_memory": want_memory, "want_output": want_output}
         _, output = self._ask(question, "result", grid, about)
         memory = None
@@ -132,7 +171,7 @@ class Link:
 
     def store(self, run, position, memory, talk=0):
         """Give the worker memory that another worker made. Returns how many tokens it now holds."""
-        question = {"type": "memory", "run": run, "position": position, "layers": self.layers, "talk": talk}
+        question = {"type": "memory", **self._from_us(run, talk), "position": position}
         stored, _ = self._ask(question, "stored", memory)
         return stored["seen"]
 
@@ -141,9 +180,27 @@ class Link:
         self.heartbeat.stop()
         self.sock.close()
 
+    def _from_us(self, run, talk):
+        """What the worker needs to know to refuse a message that is old, or meant for somebody else."""
+        return {"run": run, "owner": self.owner, "layers": self.layers, "talk": talk}
+
+    def _heard_something(self):
+        self.quiet_since = time.perf_counter()
+
+    def _worth_waiting(self):
+        """Called about ten times per second while nothing arrives on this connection."""
+        heart = self.heartbeat
+        idle_since, idle_until = heart.idle_since, heart.idle_until
+        if idle_since and idle_until and idle_until - max(idle_since, self.quiet_since) > heart.patience:
+            heart.declare_dead("lost")
+        elif time.perf_counter() - self.quiet_since > LONGEST_JOB:
+            heart.declare_dead("stuck")
+        return heart.alive()
+
     def _ask(self, question, answer_type, grid=None, about=None):
+        self._heard_something()  # the waiting starts now
         try:
-            self.traffic[self.purpose] += send(self.sock, question, grid, self.heartbeat.alive)
+            self.traffic[self.purpose] += send(self.sock, question, grid, self._worth_waiting)
             return self._wait_for(answer_type, about or {}, self.purpose)
         except Closed:
             self.heartbeat.declare_dead("closed")  # does nothing if the heartbeat noticed first
@@ -156,7 +213,7 @@ class Link:
         question, from before a recovery. We throw it away.
         """
         while True:
-            header, grid = receive(self.sock, self.heartbeat.alive)
+            header, grid = receive(self.sock, self._worth_waiting, self._heard_something)
             self.traffic[purpose] += header["bytes"]
             if header["type"] == "error":
                 # It lives, but it lost our memory or our layers. That is as

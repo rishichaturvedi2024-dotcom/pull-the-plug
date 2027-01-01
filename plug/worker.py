@@ -19,6 +19,7 @@ import time
 import psutil
 import torch
 
+from plug.loader import fingerprint, layer_numbers, load_config
 from plug.shard import Shard
 from plug.wire import receive, send, send_at_once
 
@@ -32,7 +33,10 @@ class Worker:
         self.model_path = model_path
         self.threads = threads  # processor cores to use, or None for all
         self.shard = Shard(model_path, *layers) if layers else None
+        self.model = fingerprint(model_path)
         self.run_number = 0
+        self.owner = None        # which coordinator we work for
+        self.working_since = {}  # thread -> when it began with its message
         # Two connections could ask for work at the same moment. The lock
         # makes the second one wait, so the memory never gets mixed up.
         self.lock = threading.Lock()
@@ -55,16 +59,20 @@ class Worker:
     # hello and ping don't take the lock, so they are answered at once, even during a long job.
 
     def ping(self, header, grid):
-        return [({"type": "pong", "n": header.get("n")}, None)]
+        """Besides "I am here", say for how many seconds we have been working. None means we are idle."""
+        began = list(self.working_since.values())
+        busy = time.perf_counter() - min(began) if began else None
+        return [({"type": "pong", "n": header.get("n"), "busy": busy}, None)]
 
     def hello(self, header, grid):
         shard = self.shard
         layers = [shard.first, shard.last] if shard else None
         seen = shard.seen if shard else 0
-        return [({"type": "ready", "layers": layers, "seen": seen, "run": self.run_number}, None)]
+        return [({"type": "ready", "layers": layers, "seen": seen, "run": self.run_number, "model": self.model}, None)]
 
     def load(self, header, grid):
         first, last = header["layers"]
+        layer_numbers(load_config(self.model_path), first, last)  # fails before we drop what we have
         began = time.perf_counter()
         with self.lock:
             self.shard = None  # let go of the old layers first, or we need room for both
@@ -82,6 +90,9 @@ class Worker:
     def empty_memory(self, header, answer):
         with self.lock:
             self.check_sender(header)
+            if header.get("owner") != self.owner:
+                self.owner = header.get("owner")
+                self.shard.memories.clear()  # all of it belonged to the other one
             self.run_number = header["run"]
             self.shard.reset(header.get("talk", 0))
         return [({"type": answer}, None)]
@@ -127,6 +138,11 @@ class Worker:
             raise Refused("I hold no layers yet")
         if header["run"] < self.run_number:
             raise Refused(f"run {header['run']} is over, this is run {self.run_number}")
+        # Another coordinator can only take us over with `start`, because that
+        # empties the memory. Anything else would go on with a stranger's words.
+        taking_over = header["type"] == "start" and header["run"] > self.run_number
+        if header.get("owner") != self.owner and not taking_over:
+            raise Refused("I work for another coordinator")
         mine = [self.shard.first, self.shard.last]
         if header.get("layers", mine) != mine:
             raise Refused(f"this is for layers {header['layers']}, but I hold {mine}")
@@ -142,14 +158,24 @@ def serve(worker, sock):
     """Answer one connection until the other side hangs up."""
     if worker.threads:
         torch.set_num_threads(worker.threads)  # this only counts for the thread that calls it
+    me = threading.get_ident()
     with sock:
         try:
             send_at_once(sock)
             while True:
-                for answer in worker.answer(*receive(sock)):
+                sock.recv(1, socket.MSG_PEEK)  # sleep until a message begins, without taking it
+                # A big message can take seconds to arrive. That is work too.
+                worker.working_since[me] = time.perf_counter()
+                header, grid = receive(sock)
+                if header["type"] == "ping":
+                    del worker.working_since[me]  # answering pings is not
+                for answer in worker.answer(header, grid):
                     send(sock, *answer)
+                worker.working_since.pop(me, None)
         except OSError:
             pass  # nothing to clean up: the coordinator will connect again if it needs us
+        finally:
+            worker.working_since.pop(me, None)
 
 
 def listen(worker, host, port, parent=None):

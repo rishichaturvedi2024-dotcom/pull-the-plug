@@ -1,0 +1,16 @@
+{
+  "system": "Linux",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "cores": 4,
+  "real_cores": 2,
+  "ram_gb": 16.8,
+  "os": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+  "python": "3.13.18",
+  "torch": "2.16.0+cpu",
+  "transformers": "5.27.1",
+  "model": "qwen2, 24 layers of width 896",
+  "threads": 2,
+  "repeats": 3,
+  "quick": false,
+  "date": "2027-01-01T01:12"
+}

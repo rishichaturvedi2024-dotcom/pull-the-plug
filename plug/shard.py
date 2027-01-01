@@ -78,8 +78,12 @@ class Shard:
     def add_memory(self, grid, talk=0):
         """Take over memory that another copy of this shard made, without running any layer."""
         memory = self.memories.setdefault(talk, DynamicCache())
-        for number, (keys, values) in enumerate(grid):
-            memory.update(keys.unsqueeze(0), values.unsqueeze(0), number)
+        try:
+            for number, (keys, values) in enumerate(grid):
+                memory.update(keys.unsqueeze(0), values.unsqueeze(0), number)
+        except Exception:
+            self.reset(talk)  # as in run: no memory is better than a wrong one
+            raise
 
     def memory_shape(self, new):
         """The shape that `add_memory` expects for `new` tokens."""

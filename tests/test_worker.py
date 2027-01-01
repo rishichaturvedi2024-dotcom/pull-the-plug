@@ -11,11 +11,13 @@ import time
 import psutil
 import pytest
 import torch
+from transformers import DynamicCache
 
 from plug.local import LocalCluster, share_out
 from plug.shard import Shard
 from plug.wire import Closed, connect, receive, send
 from plug.worker import Worker, parse_layers, serve
+from tests.conftest import wait_until
 from tests.tiny_model import WIDTH
 
 
@@ -106,6 +108,10 @@ GRID = torch.zeros(1, 1, WIDTH)
     ({"type": "forget", "run": 4}, None, "run"),
     ({"type": "dance"}, None, "dance"),
     ({"type": "load"}, None, "layers"),
+    ({"type": "load", "layers": [0, 99]}, None, "exist"),
+    ({"type": "load", "layers": [0, 1.5]}, None, "float"),
+    ({"type": "run", "run": 6, "position": 3, "owner": "somebody else"}, GRID, "another"),
+    ({"type": "start", "run": 5, "owner": "somebody else"}, None, "another"),
 ])
 def test_a_bad_message_changes_nothing(talk, header, grid, word):
     talk({"type": "start", "run": 5})
@@ -114,6 +120,35 @@ def test_a_bad_message_changes_nothing(talk, header, grid, word):
     assert answer["type"] == "error" and word in answer["reason"]
     after, _ = talk({"type": "hello"})
     assert (after["layers"], after["seen"], after["run"]) == ([2, 3], 3, 5)
+
+
+def test_an_error_while_storing_leaves_no_half_memory(talk, monkeypatch):
+    talk({"type": "start", "run": 1})
+    talk({"type": "run", "run": 1, "position": 0, "want_memory": True}, torch.randn(1, 4, WIDTH))
+    memory = receive(talk.sock)[1]
+    talk({"type": "start", "run": 2})
+    usual_update = DynamicCache.update
+
+    def update(self, keys, values, layer, *more):
+        if layer == 1:
+            raise MemoryError("no room left")
+        return usual_update(self, keys, values, layer, *more)
+
+    monkeypatch.setattr(DynamicCache, "update", update)
+    assert talk({"type": "memory", "run": 2, "position": 0}, memory)[0]["type"] == "error"
+    assert talk({"type": "hello"})[0]["seen"] == 0
+
+
+def test_a_ping_says_if_we_are_busy(talk):
+    worker = talk.worker
+    assert talk({"type": "ping", "n": 1})[0]["busy"] is None
+    with worker.lock:
+        send(talk.sock, {"type": "start", "run": 1})
+        wait_until(lambda: worker.working_since)
+        time.sleep(0.05)
+        assert worker.ping({}, None)[0][0]["busy"] >= 0.04
+    assert receive(talk.sock)[0]["type"] == "started"
+    wait_until(lambda: not worker.working_since)
 
 
 def test_an_idle_worker_says_so(model_path):

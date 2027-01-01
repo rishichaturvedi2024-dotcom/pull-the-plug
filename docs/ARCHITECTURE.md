@@ -83,14 +83,18 @@ It prints `ready PORT` when it can accept connections (`--port 0` picks a free p
 
 | Coordinator sends | Worker answers |
 |---|---|
-| `hello` | `ready` with `layers` (`[first, last]` or null), `seen`, `run` |
+| `hello` | `ready` with `layers` (`[first, last]` or null), `seen`, `run`, `model` (a fingerprint of the model files) |
 | `load`, `layers: [first, last]` | `loaded`, `seconds` |
 | `start`, `run` | `started` (memory is emptied, `run` is stored) |
 | `run`, `run`, `position`, `want_memory`, `want_output` (true if missing) + grid | `result`, `run`, `position`, `seconds` + grid (no grid if `want_output` is false); then, if `want_memory`, a second message `memory`, `run`, `position` + grid |
 | `memory`, `run`, `position` + grid | `stored`, `seen` |
-| `ping`, `n` | `pong`, `n` |
+| `ping`, `n` | `pong`, `n`, `busy` (seconds since the current work began, null if idle) |
 
 `start`, `run` and `memory` also carry `layers`. A worker refuses them if it holds other layers, because a slow worker may still carry out an old `load` after it was given another job.
+
+They also carry `owner`, a random name that each coordinator picks for itself. A worker obeys only its owner. Another coordinator can take it over with `start` and a higher `run`, and with nothing else, because `start` empties the memory. Without this, two coordinators with the same run number would continue each other's sentences.
+
+A worker whose `model` differs from the coordinator's is refused. Two models can have the same shape, and then only the words would be wrong.
 
 They may carry `talk` as well, the number of the conversation (0 if missing). A shard keeps a separate memory for every conversation. `forget`, `talk` drops one and is answered with `forgotten`.
 
@@ -118,11 +122,13 @@ class Shard:
 class Heartbeat:
     def __init__(self, address, every=0.2, patience=1.0, on_beat=None)
     alive() -> bool
-    reason: None | "closed" | "silent"
+    reason: None | "closed" | "silent" | "lost" | "stuck"
     stop()
 ```
 
-It uses its own connection and its own thread. A closed connection means dead at once. No answer for `patience` seconds means dead.
+It uses its own connection and its own thread. A closed connection means dead at once (`closed`). No answer for `patience` seconds means dead (`silent`).
+
+A worker can also answer every ping and still be of no use. If we wait for an answer, nothing arrives, and the worker says it is idle for `patience` seconds in a row, our work never reached it (`lost`). Receiving a big message counts as work, so a slow network is not mistaken for this. If nothing at all comes back for 120 seconds, the job is `stuck`. Both are treated like a death.
 
 ## Log (`plug/log.py`)
 
@@ -202,6 +208,7 @@ class Diary:                                  # a context manager; safe to use f
 - `Coordinator.resume(entry)` continues an unfinished conversation. It yields only what is new. `Line` has `resume_many(entries)`.
 - A token is saved before it is shown. So nobody can have seen a word that is missing after a crash.
 - The file uses SQLite's write-ahead log, so a crash in the middle of a write can't damage it.
+- Two programs may share one file. A conversation is claimed by the program that writes it, and `unfinished()` leaves out those whose program still runs. It claims the ones it returns.
 
 ### Method `auto`
 
@@ -217,7 +224,7 @@ class Diary:                                  # a context manager; safe to use f
 | `question` | `text`, `tokens` |
 | `token` | `n`, `id`, `text` (null when `generate` is used directly), `ms` |
 | `beat` | `stage`, `ms` |
-| `dead` | `stage`, `address`, `reason` (`closed` or `silent`) |
+| `dead` | `stage`, `address`, `reason` (`closed`, `silent`, `lost` or `stuck`) |
 | `recovered` | `stage`, `address`, `method`, `run`, `replayed` (tokens), `seconds: {notice, find, replay, total}` |
 | `done` | `tokens`, `seconds` |
 | `error` | `text` |
