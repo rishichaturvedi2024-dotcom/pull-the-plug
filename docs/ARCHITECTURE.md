@@ -198,17 +198,20 @@ It only stores tokens, not grids. From the tokens everything else can be rebuilt
 ```python
 class Diary:                                  # a context manager; safe to use from several threads
     def __init__(self, path)
-    def begin(self, question: str | None, ids: list[int], max_new: int, stop: bool, chat=None, title=None, model=None) -> int   # its number
+    def begin(self, question: str | None, ids: list[int], max_new: int, stop: bool, chat=None, title=None, model=None, batch=None) -> int   # its number
     def write(self, number, token)            # after every token, BEFORE it is shown to anybody
-    def finish(self, number)
+    def finish(self, number, stopped=False)
     def pause(self, number, event)            # a `recovered` event
-    def unfinished(self) -> list[dict]        # number, question, ids, tokens, words, max_new, stop, model
+    def unfinished(self) -> list[dict]        # number, question, ids, tokens, words, max_new, stop, model, batch
     def history(self, limit=50) -> list[dict] # newest first, with the words, tokens and pauses
 ```
 
 - `Coordinator(..., diary=None)` and `Line(..., diary=None)` write to it if there is one.
 - `Coordinator.resume(entry)` continues an unfinished conversation. It yields only what is new. `Line` has `resume_many(entries)`.
 - `model` is the fingerprint of the model that answered. The app only checks or finishes an answer of its own model. Older rows have none, so it leaves those alone.
+- `batch` is the number of the first of several questions that were asked together. After a crash, the app finishes the newest batch by itself. Older answers stay unfinished, the page shows them as cut off, and a button finishes them. Nothing counts as finished only because it is old.
+- `stopped` is 1 if somebody pressed Stop before the end.
+- A database from an older version gets the new columns when it is opened. They stay empty in its old rows, and no old row is changed.
 - A token is saved before it is shown. So nobody can have seen a word that is missing after a crash.
 - The file uses SQLite's write-ahead log, so a crash in the middle of a write can't damage it.
 - Two programs may share one file. A conversation is claimed by the program that writes it, and `unfinished()` leaves out those whose program still runs. It claims the ones it returns.
@@ -236,7 +239,7 @@ class Diary:                                  # a context manager; safe to use f
 
 ### Extra events from `web/server.py`
 
-`loading`, `free`, `asked` (`questions`), `switching`, `pulled`, `compared` (`talk`, `same`) and `spare`. They are for the page only. `POST /ask` takes one question and `POST /ask-many` two to four. `beat` is not passed on, because there are too many.
+`loading`, `free`, `asked` (`questions`), `switching`, `pulled`, `compared` (`same`, and `clean`: nobody interrupted the answer that it was compared with), `deleted` (`turns`) and `spare`. They are for the page only. `POST /ask` takes one question and `POST /ask-many` two to four. `beat` is not passed on, because there are too many.
 
 ## Several conversations at once (`plug/line.py`)
 
@@ -286,10 +289,15 @@ Coordinator.again(turn)        # the same answer once more, not saved, to compar
 | `POST /ask-many` `questions` | two to four new chats at once |
 | `POST /stop` | ends the answer. What was written stays |
 | `POST /check/TURN` | writes the same answer again without saving it, and sends `compared` |
+| `POST /finish/TURN` | writes the rest of an answer that was cut off |
 | `GET /chats`, `GET /chats/N`, `DELETE /chats/N` | the diary |
 | `GET /results` | the numbers in `bench/results`, for the charts |
 
 Every `question`, `token`, `done` and `compared` event carries `turn`, its number in the diary. `asked` lists them as `turns`.
+
+The server keeps all events in a list, and each page remembers how many it has seen. So an event never changes its place. Words that are older than the last answer, and everything from a deleted chat, are replaced by an empty event that is never sent.
+
+Only one job runs at a time. `in_background()` gives it out under a lock and notes its chat, and deleting a chat takes the same lock. So a question and a delete for one chat can't both succeed.
 
 **Pages** (`web/static`, plain JavaScript modules): `#/chat/N`, `#/use/NAME`, `#/how`, `#/results`, `#/history`. The wall with the plugs is next to all of them.
 

@@ -20,7 +20,7 @@ TABLES = """
 CREATE TABLE IF NOT EXISTS conversations (
     number INTEGER PRIMARY KEY, started REAL, finished REAL,
     question TEXT, ids TEXT, max_new INTEGER, stop INTEGER, chat INTEGER, title TEXT,
-    model TEXT
+    model TEXT, batch INTEGER, stopped INTEGER
 );
 CREATE TABLE IF NOT EXISTS tokens (
     conversation INTEGER, n INTEGER, token INTEGER, text TEXT, PRIMARY KEY (conversation, n)
@@ -28,8 +28,8 @@ CREATE TABLE IF NOT EXISTS tokens (
 CREATE TABLE IF NOT EXISTS pauses (conversation INTEGER, event TEXT);
 CREATE TABLE IF NOT EXISTS claims (conversation INTEGER PRIMARY KEY, program TEXT);
 """
-# A database from before there were chats lacks the first two, and a later one may still lack the model.
-NEWER_COLUMNS = {"chat": "INTEGER", "title": "TEXT", "model": "TEXT"}
+# An older database lacks some of these. They are added, and stay empty in its old rows.
+NEWER_COLUMNS = {"chat": "INTEGER", "title": "TEXT", "model": "TEXT", "batch": "INTEGER", "stopped": "INTEGER"}
 
 
 class Diary:
@@ -74,31 +74,36 @@ class Diary:
         with self.lock:
             self.database.close()
 
-    def begin(self, question, ids, max_new, stop, chat=None, title=None, model=None):
+    def begin(self, question, ids, max_new, stop, chat=None, title=None, model=None, batch=None):
         """A question and its answer, which is still empty. Returns its number.
 
         `chat` is the number of the chat that it belongs to. Without it, a new chat begins, and
         that gets the number of its first question. `model` is the fingerprint of the model that
-        answers, because another one would write other words.
+        answers, because another one would write other words. `batch` is the number of the first of
+        several questions that were asked together.
         """
-        row = (time.time(), question, json.dumps(list(ids)), max_new, stop, chat, title, model)
+        row = (time.time(), question, json.dumps(list(ids)), max_new, stop, chat, title, model, batch)
         with self.lock, self.database:  # both changes, or none
             number = self.database.execute(
-                "INSERT INTO conversations (started, question, ids, max_new, stop, chat, title, model) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row).lastrowid
+                "INSERT INTO conversations (started, question, ids, max_new, stop, chat, title, model, batch) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row).lastrowid
             self.database.execute("INSERT INTO claims VALUES (?, ?)", (number, self.program))
-        self.counts[number] = 0
+            self.counts[number] = 0
         return number
 
     def write(self, number, token, text=None):
         """Save one token. Call this BEFORE anybody sees it, or a crash could make a word disappear."""
         # A token's place is part of the table's key. If another program wrote
         # this place already, we get an error, and not one word twice.
-        self._change("INSERT INTO tokens VALUES (?, ?, ?, ?)", (number, self.counts[number], token, text))
-        self.counts[number] += 1
+        with self.lock, self.database:
+            place = self.counts[number]
+            self.database.execute("INSERT INTO tokens VALUES (?, ?, ?, ?)", (number, place, token, text))
+            self.counts[number] = place + 1
 
-    def finish(self, number):
-        self._change("UPDATE conversations SET finished = ? WHERE number = ?", (time.time(), number))
+    def finish(self, number, stopped=False):
+        """Nothing more will be written here. `stopped` means that somebody did not want the rest."""
+        self._change("UPDATE conversations SET finished = ?, stopped = ? WHERE number = ?",
+                     (time.time(), int(stopped), number))
 
     def pause(self, number, event):
         """Remember a `recovered` event, and how many tokens the answer had at that moment."""
@@ -128,11 +133,11 @@ class Diary:
 
     def turn(self, number):
         """One question with its answer. None if it isn't there."""
-        rows = self._look_up("SELECT COALESCE(chat, number), started, finished, question, title, ids, max_new, model "
-                             "FROM conversations WHERE number = ?", (number,))
+        rows = self._look_up("SELECT COALESCE(chat, number), started, finished, question, title, ids, max_new, model, "
+                             "COALESCE(stopped, 0) FROM conversations WHERE number = ?", (number,))
         if not rows:
             return None
-        names = ("chat", "started", "finished", "question", "title", "ids", "max_new", "model")
+        names = ("chat", "started", "finished", "question", "title", "ids", "max_new", "model", "stopped")
         turn = {"number": number, **dict(zip(names, rows[0]))}
         turn["ids"] = json.loads(turn["ids"])
         turn["tokens"], turn["words"] = self._tokens(number)
@@ -166,17 +171,17 @@ class Diary:
         From now on they belong to us. Those of a program that is still
         running are left out, because it is not finished with them.
         """
-        rows = self._look_up("SELECT number, question, ids, max_new, stop, model FROM conversations "
+        rows = self._look_up("SELECT number, question, ids, max_new, stop, model, COALESCE(batch, number) FROM conversations "
                              "WHERE finished IS NULL ORDER BY number")
         unfinished = []
-        for number, question, ids, max_new, stop, model in rows:
+        for number, question, ids, max_new, stop, model, batch in rows:
             if not self._claim(number):
                 continue
             tokens, words = self._tokens(number)
             self.counts[number] = len(tokens)
             unfinished.append({"number": number, "question": question, "ids": json.loads(ids),
                                "tokens": tokens, "words": words, "max_new": max_new, "stop": bool(stop),
-                               "model": model})
+                               "model": model, "batch": batch})
         return unfinished
 
     def _claim(self, number):

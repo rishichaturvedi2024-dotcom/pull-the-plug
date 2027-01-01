@@ -25,6 +25,7 @@ function blocks(text, marks) {
   const made = [];
   let list = null, paragraph = [], code = null;
   const inside = (line) => pieces(line, marks);
+  const program = (lines) => h("pre", { tabindex: "0" }, h("code", {}, literal(lines, marks)));
   const endParagraph = () => {
     if (paragraph.length) made.push(h("p", {}, inside(paragraph.join("\n"))));
     paragraph = [];
@@ -34,7 +35,7 @@ function blocks(text, marks) {
     if (/^\s*```/.test(plain)) {
       endParagraph();
       const found = (line.match(SPECIAL) ?? []).join("");      // somebody pulled a plug between these signs
-      if (code) made.push(h("pre", { tabindex: "0" }, h("code", {}, inside(code.join("\n") + found))));
+      if (code) made.push(program(code.join("\n") + found));
       code = code ? null : found ? [found] : [];
       list = null;
     } else if (code) {
@@ -63,24 +64,31 @@ function blocks(text, marks) {
     }
   }
   endParagraph();
-  if (code) made.push(h("pre", { tabindex: "0" }, h("code", {}, inside(code.join("\n")))));    // still being written
+  if (code) made.push(program(code.join("\n")));    // still being written
   return made;
 }
 
-/** One line: bold words, code, and the special letters. */
+/** One line: bold words, code, and the special letters. A space after ** means "to the power of". */
 function pieces(line, marks) {
-  return line.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`|[\ue000-\uf8ff])/).filter(Boolean).map((piece) => {
+  return line.split(/(`[^`\n]+`|\*\*(?!\s)[^*\n]+(?<!\s)\*\*)/).filter(Boolean).flatMap((piece) => {
+    if (piece.startsWith("**") && piece.length > 4) return h("strong", {}, pieces(piece.slice(2, -2), marks));
+    if (piece.startsWith("`") && piece.length > 2) return h("code", {}, literal(piece.slice(1, -1), marks));
+    return literal(piece, marks);
+  });
+}
+
+/** Every letter as the model wrote it, as code needs it. Only our own special letters become drawings. */
+function literal(text, marks) {
+  return text.split(/([\ue000-\uf8ff])/).filter(Boolean).map((piece) => {
     if (piece === CARET) return h("span", { class: "caret" });
     if (/^[\ue000-\uf8ff]$/.test(piece)) return drawMark(marks[piece.charCodeAt(0) - FIRST_MARK]);
-    if (piece.startsWith("**") && piece.length > 4) return h("strong", {}, pieces(piece.slice(2, -2), marks));
-    if (piece.startsWith("`") && piece.length > 2) return h("code", {}, pieces(piece.slice(1, -1), marks));
     return piece;
   });
 }
 
 function drawMark(mark) {
   if (!mark) return "";         // the model wrote one of our special letters itself
-  const who = mark.stage === null ? "The whole program was stopped" : `${workerName(mark.stage)} was unplugged`;
+  const who = mark.stage === null ? "The answer was cut off" : `${workerName(mark.stage)} was unplugged`;
   return h("span", { class: "mark", role: "img", "aria-label": `(${who} here)`, title: `${who} here` },
     smallPlug(mark.stage === null));
 }
@@ -90,7 +98,7 @@ function drawMark(mark) {
 export function pullLine(mark, done) {
   if (mark.stage === null) {
     return h("div", { class: "pull no-time" }, smallPlug(true), h("p", {},
-      `The whole program was stopped here. It found the words in its diary and ${done ? "finished" : "goes on with"} the answer.`));
+      `The answer was cut off here. The program found the words in its diary and ${done ? "finished" : "goes on with"} it.`));
   }
   const pause = mark.pause;
   if (!pause) return null;      // the wall shows a running clock in the meantime

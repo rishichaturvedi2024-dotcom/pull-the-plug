@@ -121,7 +121,7 @@ class Line(Team):
                     self.queues[0].put((log, self.ends.embed([token])))
         except GeneratorExit:  # the reader has heard enough
             for log in list(self.logs):
-                self._finish(log, answers, began)
+                self._finish(log, answers, began, stopped=True)
         except Exception as problem:
             self.emit("error", text=str(problem))
             raise
@@ -144,10 +144,10 @@ class Line(Team):
             return log, output
         raise RuntimeError("the line was closed in the middle of an answer")
 
-    def _finish(self, log, answers, began):
+    def _finish(self, log, answers, began, stopped=False):
         self._drop(log)
         if log.diary_number is not None:
-            self.diary.finish(log.diary_number)
+            self.diary.finish(log.diary_number, stopped)
         self.emit("done", talk=log.talk, tokens=len(answers[log.talk]), seconds=time.perf_counter() - began)
 
     def _drop(self, log):

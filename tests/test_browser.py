@@ -197,9 +197,53 @@ def test_stop(app, page):
     ask(page, "Go on")
     app.finish()
     expect(page.locator(".turn")).to_have_count(2)
+    page.reload()
+    expect(page.get_by_text("You stopped it here")).to_be_visible()
+
+
+def test_a_suggested_question_leaves_your_own_words_alone(app, page):
+    box = page.get_by_label("Your question")
+    box.fill("My own long question")
+    page.get_by_role("button", name=SLEEP).click()
+    app.finish()
+    expect(page.locator(".asked-text")).to_have_text(SLEEP)
+    expect(box).to_have_value("My own long question")
+
+
+def test_words_typed_while_the_question_is_on_its_way_stay(app, page):
+    waiting = []
+    page.route("**/ask", waiting.append)
+    ask(page)
+    expect(page.get_by_label("Your question")).to_have_value(SLEEP)
+    page.get_by_label("Your question").fill("The next one")
+    waiting[0].continue_()
+    app.finish()
+    expect(page.locator(".asked-text")).to_have_text(SLEEP)
+    expect(page.get_by_label("Your question")).to_have_value("The next one")
+
+
+def test_an_answer_that_broke_off_can_be_finished(app, page):
+    ask(page, "Break")
+    expect(page.locator(".verdict")).to_contain_text("Broken off")
+    app.demo.diary._change("UPDATE conversations SET question = ?", (SLEEP,))     # the next try goes well
+    page.get_by_role("button", name="Finish this answer").click()
+    app.finish()
+    expect(last_answer(page)).to_have_text(OTHER_ANSWERS[SLEEP])
+    expect(page.locator(".pull")).to_contain_text("The answer was cut off here")
 
 
 # ------------------------------------------------------------ the plugs
+
+
+def test_a_new_spare_never_takes_the_place_of_a_worker(app, page):
+    """After "ready" no socket is empty."""
+    sockets = [{"stage": n, "layers": [n, n], "address": ["x", n]} for n in range(3)]
+    app.demo.happened({"type": "ready", "stages": sockets, "spares": [], "method": "follow", "protect": 1})
+    expect(page.locator(".socket")).to_have_count(3)
+    app.demo.happened({"type": "spare", "address": ["x", 9]})
+    expect(page.locator(".socket")).to_have_count(4)
+    for worker in (1, 2, 3):
+        expect(pull(page, worker)).to_have_count(1)
 
 def test_pulling_a_plug(app, page):
     expect(pull(page)).to_have_attribute("aria-disabled", "true")
@@ -256,6 +300,19 @@ def test_checking_the_words(app, page, honest):
     expect(page.locator(".verdict")).to_contain_text("Word for word the same" if honest else "that is a bug")
 
 
+def test_a_check_with_a_pulled_plug_says_so(app, page):
+    ask(page)
+    app.write(3)
+    pull(page).click()
+    app.finish()
+    page.get_by_role("button", name="Check the words").click()
+    app.write(4)
+    expect(page.locator(".verdict")).to_contain_text("4 of")
+    pull(page, 3).click()
+    app.finish()
+    expect(page.locator(".verdict")).to_contain_text("both answers were interrupted")
+
+
 # ------------------------------------------------------------ coming and going
 
 def test_a_page_that_opens_in_the_middle_of_an_answer(app, page, open_page):
@@ -297,9 +354,9 @@ def test_the_program_is_killed_in_the_middle(app, page):
         expect(page.locator("#lost")).to_be_hidden()
         again.finish()
         expect(last_answer(page)).to_have_text(OTHER_ANSWERS[SLEEP])
-        expect(page.locator(".pull")).to_contain_text("The whole program was stopped here")
+        expect(page.locator(".pull")).to_contain_text("The answer was cut off here")
         page.reload()
-        expect(page.locator(".pull")).to_contain_text("The whole program was stopped here")
+        expect(page.locator(".pull")).to_contain_text("The answer was cut off here")
     finally:
         again.stop()
 
@@ -451,6 +508,45 @@ def test_stopping_three_at_once(app, open_page):
     link.click()
     expect(page.locator(".turn")).to_have_count(1)
     expect(page.get_by_text("You stopped it here")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1440, 360])
+def test_three_answers_that_fail_say_so(app, open_page, width):
+    """On a phone, the wall is hidden while nothing happens. A failure is not nothing."""
+    page = open_page(app, "use/three", width=width)
+    page.get_by_role("button", name="Ask all three").click()
+    app.write(1)
+    expect(page.locator(".three .answer").first).to_contain_text("Sleep")
+    app.demo.writer.one_word = lambda *_, **__: 1 / 0
+    app.write(3)
+    expect(page.locator(".three").get_by_text("Broken off")).to_have_count(3)
+    expect(page.locator(".three").get_by_text("Reading")).to_have_count(0)
+    expect(page.locator(".three .answer").first).to_contain_text("Sleep")
+    expect(page.locator("#status")).to_be_visible()
+    expect(page.locator("#status")).to_contain_text("Something went wrong")
+    expect(page.get_by_label("Question 1")).to_have_value(SLEEP)
+
+
+def test_a_chat_that_is_deleted_on_another_device(app, page, open_page):
+    ask(page)
+    app.finish()
+    other = open_page(app, "history")
+    other.get_by_role("button", name="Delete").click()
+    other.get_by_role("button", name="Delete", exact=True).click()
+    expect(page.get_by_role("heading", name="This chat was deleted")).to_be_visible()
+    expect(page.locator("#recent a")).to_have_count(0)
+
+
+@pytest.mark.parametrize("address", ["history", "results", "use/summarise", "chat/1"])
+def test_the_link_for_the_keyboard_stays_on_the_page(app, page, open_page, address):
+    ask(page)
+    app.finish()
+    page = open_page(app, address)
+    entries = page.evaluate("history.length")
+    page.locator(".skip").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#page")).to_be_focused()
+    assert page.url.endswith(f"#/{address}") and page.evaluate("history.length") == entries
 
 
 # ------------------------------------------------------------ the other pages
@@ -690,6 +786,14 @@ def test_nothing_sticks_out(app, open_page, width, height):
     ("**bold**", [4], "<p><strong>boMld</strong></p>"),
     ("- a", [0], "<ul><li>Ma</li></ul>"),
     ("end", [3, 3], "<p>endMM</p>"),
+    # What looks like bold or code outside means something else in a program.
+    ("```python\nx = a ** 2 + b ** 2\n```", [], '<pre tabindex="0"><code>x = a ** 2 + b ** 2</code></pre>'),
+    ("```python\nf(**a, **b)", [], '<pre tabindex="0"><code>f(**a, **b)</code></pre>'),
+    ("```js\nif (a) {\n\n  b = `<b>${c}</b>`;\n}\n```", [],
+     '<pre tabindex="0"><code>if (a) {\n\n  b = `&lt;b&gt;${c}&lt;/b&gt;`;\n}</code></pre>'),
+    ("```\na**2 + b**2\n```", [6], '<pre tabindex="0"><code>a*M*2 + b**2</code></pre>'),
+    ("`f(**a, **b)` and **so**", [], "<p><code>f(**a, **b)</code> and <strong>so</strong></p>"),
+    ("x = a ** 2 + b ** 2", [], "<p>x = a ** 2 + b ** 2</p>"),
     ("```\nab\n```", [8], '<pre tabindex="0"><code>abM</code></pre>'),
     ("```\nab\n```", [5], '<pre tabindex="0"><code>aMb</code></pre>'),
 ])

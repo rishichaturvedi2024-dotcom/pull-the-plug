@@ -38,12 +38,13 @@ from plug.line import Line
 
 model, file, workers, spares, kind, questions, resume = json.loads(sys.argv[1])
 diary = Diary(file)
-team = {"one": Coordinator, "line": Line}[kind](model, workers, spares, method="follow", diary=diary)
+team = {"one": Coordinator, "line": Line}[kind](model, workers, spares, method="follow", diary=diary, patience=5.0)
 if resume:
     entries = diary.unfinished()
 else:
     entries = [team.new_entry(None, ids, 60, False) for ids in questions]
 print("begun", flush=True)
+input()
 if kind == "one":
     stream = ((0, token) for token in team.resume(entries[0]))
 else:
@@ -63,15 +64,24 @@ def run_and_kill(crew, file, dice, kind="one", questions=(QUESTION,), resume=Fal
     workers = crew.ready()
     settings = [str(crew.model_path), str(file), workers[:3], workers[3:5], kind, list(questions), resume]
     program = subprocess.Popen([sys.executable, "-c", COORDINATOR, json.dumps(settings)],
-                               cwd=PROJECT, stdout=subprocess.PIPE, text=True)
+                               cwd=PROJECT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    processes = [program]
     try:
         assert program.stdout.readline() == "begun\n"
-        shown = [program.stdout.readline() for _ in range(dice.randrange(0, 20))]
+        # Looking for them is slow on Windows. If we did it later, the answer could be finished before the kill.
+        processes = family(program)
+        program.stdin.write("\n")
+        program.stdin.flush()
+        # The second program must have written something new, or it would test nothing.
+        shown = [program.stdout.readline() for _ in range(dice.randrange(1, 10) if resume else dice.randrange(0, 20))]
+        assert all(line.endswith("\n") for line in shown), "it stopped by itself"
         time.sleep(dice.uniform(0, 0.01))
     finally:
-        for process in family(program):
+        for process in processes:
             stop(process)
         rest = program.communicate()[0]
+        for process in processes:
+            process.wait()  # Windows lists a killed program for a moment longer, and then its answer looks taken
     lines = "".join(shown) + rest
     return [tuple(map(int, line.split())) for line in lines.splitlines(keepends=True) if line.endswith("\n")]
 
@@ -90,10 +100,15 @@ def finish_with(team, diary):
     return saved
 
 
-def nothing_shown_is_lost(shown, diary):
-    for conversation in diary.unfinished():
-        seen = [token for number, token in shown if number == conversation["number"]]
-        assert conversation["tokens"][:len(seen)] == seen
+def nothing_shown_is_lost(shown, diary, before=(0, 0)):
+    """Every word that was shown is in the diary, in its place. `before` is how many were saved earlier.
+
+    Only looks. unfinished() would make the answers ours, and the next program could not go on.
+    """
+    for number in {number for number, _ in shown}:
+        seen = [token for each, token in shown if each == number]
+        first = before[number - 1]
+        assert diary.turn(number)["tokens"][first:first + len(seen)] == seen
 
 
 @pytest.mark.parametrize("number", range(CASES))
@@ -106,13 +121,19 @@ def test_the_coordinator_dies(crew, reference, short_reference, tmp_path, number
         shown = run_and_kill(crew, tmp_path / "diary.db", dice, kind, questions)
         nothing_shown_is_lost(shown, diary)
         if number % 4 >= 2:
-            shown += run_and_kill(crew, tmp_path / "diary.db", dice, kind, resume=True)
+            numbers = range(1, len(questions) + 1)
+            before = [len(diary.turn(each)["tokens"]) for each in numbers]
+            new = run_and_kill(crew, tmp_path / "diary.db", dice, kind, resume=True)
+            after = [len(diary.turn(each)["tokens"]) for each in numbers]
+            assert new and {each for each, _ in new} <= set(numbers) and sum(after) > sum(before)
             nothing_shown_is_lost(shown, diary)
+            # A word can be saved and not shown, if the kill comes in between. So `new` has its own place.
+            nothing_shown_is_lost(new, diary, before)
         workers = crew.ready()
         if number % 3 == 0:
             crew.kill(workers[dice.randrange(3)])
         writer = Line if kind == "line" else Coordinator
-        team = writer(crew.model_path, workers[:3], workers[3:5], method="follow", diary=diary)
+        team = writer(crew.model_path, workers[:3], workers[3:5], method="follow", diary=diary, patience=5.0)
         try:
             answers = finish_with(team, diary)
         finally:
@@ -159,7 +180,7 @@ def test_text_and_a_second_look(tmp_path):
     with Diary(file) as diary:
         assert diary.unfinished() == [{"number": number, "question": "Why?", "ids": [1, 2], "tokens": [7, 8],
                                        "words": "Because é🌍", "max_new": 9, "stop": True,
-                                       "model": None}]
+                                       "model": None, "batch": number}]
         assert diary.history()[0]["finished"] is None
         diary.finish(number)
         assert diary.unfinished() == [] and diary.history()[0]["words"] == "Because é🌍"
@@ -196,6 +217,17 @@ def test_a_locked_old_database_is_an_error(tmp_path, monkeypatch):
     with Diary(path) as diary:
         number = diary.begin(None, [1], 9, False, model="a")
         assert diary.turn(number)["model"] == "a"
+
+
+def test_two_threads_write_one_answer(tmp_path):
+    with Diary(tmp_path / "diary.db") as diary:
+        number = diary.begin(None, [1], 999, False)
+        threads = [threading.Thread(target=lambda: [diary.write(number, 5) for _ in range(50)]) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert diary.turn(number)["tokens"] == [5] * 100
 
 
 def test_several_threads(tmp_path):

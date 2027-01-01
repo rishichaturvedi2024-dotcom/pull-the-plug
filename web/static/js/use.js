@@ -187,7 +187,7 @@ function drawThree() {
     const old = columns.children[i];
     // A finished answer stays as it is while the others are written. A link that is replaced
     // between the press and the release of the mouse is never clicked.
-    if (old.finished === turn) return;
+    if (old.finished === turn && !turn.deleted) return;
     const column = oneOfThree(turn);
     if (turn.done || turn.failed) column.finished = turn;
     old.replaceWith(column);
@@ -196,12 +196,13 @@ function drawThree() {
 
 function oneOfThree(turn) {
   const writing = !turn.done && !turn.failed;
+  if (turn.deleted) return h("article", {}, h("p", { class: "verdict" }, "This chat was deleted"));
   return h("article", {}, h("h3", {}, turn.question),
     h("div", { class: "answer" }, turn.words || !writing ? answerText(turn, writing) : h("p", { class: "waiting" }, "Reading")),
     h("div", { class: "pulls" }, turn.marks.map((mark) => mark.pause && h("p", {}, h("strong", {}, `${mark.pause.seconds.total.toFixed(2)} s`), " pause"))),
-    turn.failed && h("p", { class: "verdict bad" }, `Broken off. ${picture.problem}`),
+    turn.failed && h("p", { class: "verdict bad" }, `Broken off: ${picture.problem}`),
     turn.stopped && h("p", { class: "verdict" }, "You stopped it here"),
-    turn.done && h("a", { class: "alone", href: `#/chat/${turn.chat}` }, "Ask on about this"));
+    !writing && h("a", { class: "alone", href: `#/chat/${turn.chat}` }, turn.done ? "Ask on about this" : "Finish it in its chat"));
 }
 
 // ---- The button waits until the model is free

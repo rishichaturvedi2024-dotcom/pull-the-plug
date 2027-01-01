@@ -57,6 +57,8 @@ def summarise(text, style="points"):
 
 
 def translate(text, language="French"):
+    if language not in LANGUAGES:
+        raise KeyError(language)
     text = check(text, "a text")
     return (f"Translate the text below into {language}. Reply with the translation only.\n\n{text}",
             f"Into {language}: {beginning(text)}")
@@ -91,6 +93,8 @@ def best_passages(notes, question, room=ROOM_FOR_NOTES):
         return [notes]
     passages = cut(notes)
     words = [Counter(words_of(passage)) for passage in passages]
+    if not any(words):
+        raise NotPossible("These notes have no words in them. Paste them as text.")
     usual_length = sum(count.total() for count in words) / len(words)
 
     def score(count):

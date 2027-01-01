@@ -150,8 +150,11 @@ function drawTools(turn, place, live) {
     toCheck = turn.number;      // a new spare is starting, which takes some seconds
     drawTools(turn, place, live);
   };
+  const finish = h("button", { class: "button second", type: "button" }, "Finish this answer");
+  finish.onclick = () => attempt(notice, () => call("POST", `/finish/${turn.number}`));
   place.replaceChildren(
     ...(turn.words ? [copy] : []),
+    ...(turn.done ? [] : [finish]),
     ...(turn.done && turn.tokens ? [check] : []),
     ...(turn.done && turn.tokens && prove ? [h("span", { class: "why" }, "Writes the answer once more and compares every word.")] : []),
     ...[verdict(turn)].filter(Boolean), notice);
@@ -163,13 +166,16 @@ function verdict(turn) {
     return say("", `Writing it again, ${picture.check.tokens} of ${picture.check.of} tokens`);
   }
   if (toCheck === turn.number) return say("", "The check begins when the new spare is ready");
-  if (turn.failed) return say("bad", `Broken off. ${picture.problem}`, "different");
+  if (turn.failed) return say("bad", `Broken off: ${picture.problem}`, "different");
   if (turn.same === true) {
-    return say("good", turn.marks.length ? "Word for word the same without a pulled plug" : "Word for word the same", "same");
+    if (!turn.marks.length) return say("good", "Word for word the same", "same");
+    return say("good", turn.clean ? "Word for word the same without a pulled plug"
+      : "Word for word the same, but both answers were interrupted", "same");
   }
   if (turn.same === false) return say("bad", "The words differ, and that is a bug", "different");
   if (turn.stopped) return say("", "You stopped it here");
-  if (turn.done && turn.tokens >= picture.longest) return say("", `Cut off at ${picture.longest} tokens, the limit`);
+  if (!turn.done) return say("", "This answer was cut off");
+  if (turn.tokens >= picture.longest) return say("", `Cut off at ${picture.longest} tokens, the limit`);
   return null;
 }
 
@@ -185,6 +191,7 @@ onChange((events) => {
   }
   if (!chat) return;
   if (!thread?.isConnected || !turns.length) return;    // still loading
+  if (events.some((event) => event.type === "deleted" && event.turns.includes(turns[0].number))) return drawMissing();
   addNewTurns();
   const atTheEnd = page.scrollHeight - page.scrollTop - page.clientHeight < 120;
   const touched = new Set([...picture.current, ...events.map((event) => event.turn), ...events.flatMap((event) => event.turns ?? [])]);
@@ -213,6 +220,7 @@ function addNewTurns() {
 
 const WAIT = "Stop this answer first, or wait until it is finished.";
 let box, button, notice;
+let typed = 0;          // grows with every change of the text in the box
 
 function drawComposer() {
   const place = document.getElementById("composer-place");
@@ -223,7 +231,7 @@ function drawComposer() {
   notice = h("p", { class: "notice", role: "status" });
   const form = h("form", { class: "composer" }, box, button);
   box.value = draft;
-  box.oninput = grow;
+  box.oninput = () => { typed += 1; grow(); };
   box.onkeydown = (event) => {
     // isComposing: Enter also ends a word in Hindi or Japanese keyboards.
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
@@ -234,7 +242,7 @@ function drawComposer() {
   form.onsubmit = (event) => {
     event.preventDefault();
     if (canStop()) attempt(notice, () => call("POST", "/stop"));
-    else send(box.value);
+    else send(box.value, typed);
   };
   place.replaceChildren(notice, drawing(`<svg class="to-composer" aria-hidden="true">
     <line class="cable" x1="0" y1="6" x2="100%" y2="6"/><line class="flow" x1="100%" y1="6" x2="0" y2="6"/></svg>`), form);
@@ -256,10 +264,12 @@ function drawButton() {
   if (!canStop() && notice.textContent === WAIT) notice.textContent = "";
 }
 
-async function send(question) {
+/** `version` says which text in the box this is. A suggested question does not come from the box. */
+async function send(question, version = null) {
   mine.asked = true;            // main.js goes to the new chat when it has a number
-  mine.asked = await attempt(notice, () => call("POST", "/ask", { question, chat })) && mine.asked;
-  if (notice.textContent || !box) return;
+  const well = await attempt(notice, () => call("POST", "/ask", { question, chat }));
+  if (!well) mine.asked = false;
+  if (!well || version !== typed) return;       // never throw away words that were not sent
   box.value = "";
   grow();
 }

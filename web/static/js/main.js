@@ -61,7 +61,7 @@ async function drawRecent() {
 let started = false;
 
 onChange((events) => {
-  document.querySelector(".app").classList.toggle("busy", isBusy() || picture.phase === "broken");
+  document.querySelector(".app").classList.toggle("busy", isBusy() || ["broken", "failed"].includes(picture.phase));
   const asked = events.find((event) => event.type === "asked");
   if (!started) {
     started = true;
@@ -76,7 +76,7 @@ onChange((events) => {
     location.hash = `#/chat/${picture.turns.get(asked.turns[0]).chat}`;
   }
   if (asked) mine.asked = false;
-  if (asked || events.some((event) => event.type === "free")) drawRecent();
+  if (asked || events.some((event) => ["free", "deleted"].includes(event.type))) drawRecent();
   byId("model").textContent = picture.model ? `${picture.model}, running on this computer only` : "";
 });
 addEventListener("chats-changed", drawRecent);
@@ -85,6 +85,11 @@ addEventListener("back-again", () => {
   drawRecent();
   if (["chat", "history"].includes(where().name)) show();
 });
+// The address says which page is open, so this link must not change it.
+document.querySelector(".skip").onclick = (event) => {
+  event.preventDefault();
+  byId("page").focus();
+};
 byId("new-chat").onclick = () => { if (["", "#/chat"].includes(location.hash)) show(); };
 
 startWall();

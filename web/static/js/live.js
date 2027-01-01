@@ -78,8 +78,10 @@ const makeSocket = (state, stage = null, address = null, layers = null) =>
 export const makeTurn = (details) => ({
   number: 0, chat: 0, question: "", title: null, words: "", tokens: 0,
   done: false, stopped: false, failed: false, dropped: 0, known: 0, asked: 0,
+  deleted: false,
   marks: [],            // where a plug was pulled: { letters, stage, pause }. No stage: the whole program stopped
   same: null,           // the result of a check: true, false, or null if there was none
+  clean: false,         // nobody interrupted the answer that we compared with
   ...details,
 });
 
@@ -194,14 +196,22 @@ const changes = {
     endCheck();
   },
   compared(event) {
-    const same = { same: event.same };
+    const same = { same: event.same, clean: event.clean };
     if (picture.turns.has(event.turn)) Object.assign(picture.turns.get(event.turn), same);
     else if (event.checked) picture.turns.set(event.turn, same);        // the chat page adds the rest
     endCheck();
   },
   spare(event) {                // a new spare goes into the empty socket
     const place = picture.sockets.findIndex((each) => each.state === "dead");
-    picture.sockets.splice(place, 1, makeSocket("off", null, event.address));
+    const spare = makeSocket("off", null, event.address);
+    if (place === -1) picture.sockets.push(spare);      // after "ready" there is no empty one
+    else picture.sockets[place] = spare;
+  },
+  deleted(event) {              // somebody deleted this chat, perhaps on another device
+    for (const number of event.turns) {
+      if (!picture.turns.has(number)) continue;
+      Object.assign(picture.turns.get(number), { deleted: true, question: "", title: null, words: "", marks: [] });
+    }
   },
   error(event) {
     const never = ["loading", "broken"].includes(picture.phase);        // it did not even start

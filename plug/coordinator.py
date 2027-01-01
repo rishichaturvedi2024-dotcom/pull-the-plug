@@ -85,7 +85,7 @@ class Coordinator(Team):
             self.emit("error", text=str(problem))
             raise  # in the diary it stays unfinished, so it can be resumed
         if entry["number"] is not None:
-            self.diary.finish(entry["number"])
+            self.diary.finish(entry["number"], stopped=not self.is_complete(entry, tokens))
         self.emit("done", tokens=len(tokens), seconds=time.perf_counter() - began)
 
     def _already_read(self, wanted):

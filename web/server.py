@@ -47,6 +47,8 @@ HERE = Path(__file__).parent
 LONGEST_ANSWER = 1000       # tokens. Most answers end by themselves much earlier
 LONGEST_CHAT = 3000         # tokens. What doesn't fit is left out, oldest first
 CHECKING = "checking the words"
+GONE = {"type": "gone"}     # stands in the log for an event that nobody may or needs to see any more
+MOST_ANSWERS = 50           # how many we remember to compare with, see compare()
 METHODS_FOR_SEVERAL = ("follow", "auto", "replay")      # what a Line can do
 
 
@@ -65,7 +67,7 @@ class Demo:
         self.writer = None          # a Coordinator or a Line
         self.several = False        # True while the writer is a Line
         self.method = "follow"
-        self.log = []               # every event since the start. Only ever gets longer.
+        self.log = []               # every event since the start. An event never changes its place.
         self.doing = None           # what in_background() is busy with
         self.lock = threading.Lock()
         self.where = {}             # stage -> address of the worker that has it now
@@ -121,10 +123,7 @@ class Demo:
         # Without a model we can finish nothing, so leave the answers for the next start.
         cut_off = self.find_cut_off() if self.model else []
         if cut_off:                         # show the old words now, loading takes a while
-            for each in cut_off:            # the crash was an interruption too, so remember where
-                self.diary.pause(each["number"], {"type": "crash"})
-            self.asked(cut_off, saved=[each["words"] for each in cut_off],
-                       pauses=[self.diary.turn(each["number"])["pauses"] for each in cut_off])
+            self.show_cut_off(cut_off)
         self.in_background("loading the model", self.load, cut_off)
 
     def load(self, cut_off):
@@ -138,17 +137,21 @@ class Demo:
             self.resume(cut_off)
 
     def find_cut_off(self):
-        """The answers that were being written when this program was killed, if there are any."""
-        started = {each["number"]: each["started"] for each in self.diary.history()}
-        cut_off = []
-        for entry in self.diary.unfinished():
-            # Questions that were asked together were written down within the same second.
-            age = max(started.values()) - started.get(entry["number"], 0)
-            if entry["question"] and age < 1 and entry["model"] == self.model:
-                cut_off.append(entry)
-            else:       # too old, nobody waits for it any more, or another model began it
-                self.diary.finish(entry["number"])
-        return cut_off
+        """The newest answer that was cut off, or several if they were asked together.
+
+        Older ones, and those of another model, stay cut off. The page says so, and has a
+        button for each, see finish_later().
+        """
+        waiting = [entry for entry in self.diary.unfinished()
+                   if entry["question"] and entry["model"] == self.model]
+        newest = max((entry["batch"] for entry in waiting), default=None)
+        return [entry for entry in waiting if entry["batch"] == newest]
+
+    def show_cut_off(self, entries):
+        for each in entries:                # this was an interruption too, so remember where
+            self.diary.pause(each["number"], {"type": "crash"})
+        self.asked(entries, saved=[each["words"] for each in entries],
+                   pauses=[self.diary.turn(each["number"])["pauses"] for each in entries])
 
     def start_cluster(self):
         # Imported here and not at the top: PyTorch takes seconds, and the page should not wait.
@@ -175,14 +178,21 @@ class Demo:
                 program.kill()
         self.diary.close()
 
-    def in_background(self, doing, job, *details):
-        """Run a slow job in its own thread. There is never more than one."""
+    def in_background(self, doing, job, *details, chat=None):
+        """Run a slow job in its own thread. There is never more than one.
+
+        `chat` is the chat that the job belongs to. From now on nobody can delete it. We look
+        whether it still exists under the same lock that forget() takes, so one of them is
+        always first, and the other one is refused.
+        """
         with self.lock:
             if self.never_started:
                 raise Refused("The workers did not start. Close the program in the terminal and start it again.")
             if self.doing:
                 raise Refused(f"Still {self.doing}. Try again in a moment.")
-            self.doing = doing
+            if chat and not self.diary.chat(chat):
+                raise Refused("This chat was deleted. Start a new one.")
+            self.doing, self.next_chat = doing, chat
             self.stopping = False
 
         def work():
@@ -191,7 +201,8 @@ class Demo:
             except Exception as problem:
                 self.happened({"type": "error", "text": str(problem)})
             if self.writer or self.connection:      # if the start went wrong, we stay busy for ever
-                self.doing = None
+                with self.lock:
+                    self.doing = self.next_chat = None
                 self.happened({"type": "free"})
             else:
                 self.never_started = True
@@ -205,35 +216,58 @@ class Demo:
         questions = [question.strip() for question in questions]
         if not all(questions):
             raise Refused("Type a question first.")
-        if chat and not self.diary.chat(chat):
-            raise Refused("This chat was deleted. Start a new one.")
-        if not self.doing:
-            self.next_chat = chat
-        self.in_background("connecting", self.answer, questions, chat, title)
+        self.in_background("connecting", self.answer, questions, chat, title, chat=chat)
 
     def answer(self, questions, chat, title):
         self.connect_for(len(questions) > 1)
         turns = self.diary.chat(chat) if chat else []
-        entries = [self.writer.new_turn(question, LONGEST_ANSWER, turns, LONGEST_CHAT, chat=chat, title=title,
-                                        model=self.model)
-                   for question in questions]
+        entries = []
+        for question in questions:          # the first one gives its number to all of them
+            entries.append(self.writer.new_turn(question, LONGEST_ANSWER, turns, LONGEST_CHAT, chat=chat,
+                                                title=title, model=self.model,
+                                                batch=entries[0]["number"] if entries else None))
         self.asked(entries, dropped=entries[0]["dropped"])
         self.write(entries, [""] * len(entries), recoveries=0)
 
     def asked(self, entries, **details):
-        self.turns = [entry["number"] for entry in entries]
+        before, self.turns = self.turns, [entry["number"] for entry in entries]
+        # Words that are older than the last answer are in the diary. Here they only fill the memory.
+        self.take_out(lambda event: event["type"] == "token" and event["turn"] not in before + self.turns)
         saved = [self.diary.turn(number) for number in self.turns]
         self.happened({"type": "asked", "questions": [entry["question"] for entry in entries],
                        "turns": self.turns, "chats": [turn["chat"] for turn in saved],
                        "titles": [turn["title"] for turn in saved], **details})
+
+    def take_out(self, unwanted):
+        """Put GONE in the place of some events. Pages count places, so the others must not move."""
+        for place, event in enumerate(self.log):
+            if unwanted(event):
+                self.log[place] = GONE
 
     def connect_for(self, several):
         if several != self.several or self.writer is None:
             allowed = not several or self.method in METHODS_FOR_SEVERAL
             self.reconnect(self.method if allowed else "follow", several)
 
+    def finish_later(self, number):
+        """Somebody wants the rest of an answer that was cut off."""
+        turn = self.diary.turn(number)
+        if not turn or turn["finished"] is not None or not turn["question"]:
+            raise Refused("There is no answer to finish.")
+        if turn["model"] != self.model:
+            raise Refused("Another model began this answer, and only that one can finish it.")
+        self.in_background("connecting", self.finish_now, number, chat=turn["chat"])
+
+    def finish_now(self, number):
+        entries = [entry for entry in self.diary.unfinished() if entry["number"] == number]
+        if not entries:
+            raise RuntimeError("Another program is writing this answer right now.")
+        self.connect_for(several=False)
+        self.show_cut_off(entries)
+        self.resume(entries)
+
     def resume(self, entries):
-        """Finish the answers that find_cut_off() found."""
+        """Finish answers that were cut off."""
         # The crash was an interruption too, so it counts as one recovery.
         self.write(entries, [each["words"] for each in entries], recoveries=1)
 
@@ -274,31 +308,38 @@ class Demo:
         if turn["model"] != self.model:     # also if the diary does not say which one it was
             raise Refused("Another model or an older version of this app wrote this answer. "
                           "Only the same model writes the same words again.")
-        self.in_background(CHECKING, self.write_again, turn)
+        self.in_background(CHECKING, self.write_again, turn, chat=turn["chat"])
 
     def write_again(self, turn):
         self.connect_for(several=False)
-        self.turns, self.again = [turn["number"]], []
+        self.turns, self.again, self.recoveries = [turn["number"]], [], 0
         self.happened({"type": "checking", "turn": turn["number"], "tokens": 0, "of": len(turn["tokens"])})
         try:
             if self.read_until_stopped(one_by_one(self.writer.again(turn)), [""]):
                 self.happened({"type": "compared", "same": self.again == turn["tokens"], "checked": True,
-                               "pulls": len(turn["pauses"])})
+                               "pulls": len(turn["pauses"]), "clean": not self.recoveries})
         finally:
             self.again = None
         self.replace_spares()
 
     def compare(self, talk, question, words, alone):
         """The same question must always give the same words, plug pulled or not, asked alone
-        or together with others. Check it. In a chat, the question is all that was said so far."""
+        or together with others. Check it. In a chat, the question is all that was said so far.
+
+        `clean` says that nobody interrupted the other answer. Only then do we know that the words
+        are the same as without a pulled plug. Two interrupted answers may be the same as well,
+        but that proves less."""
         earlier = self.answers.get(question)
         if earlier:
             self.happened({"type": "compared", "talk": talk, "same": words == earlier["words"],
                            "earlier_recoveries": earlier["recoveries"],
-                           "earlier_alone": earlier["alone"]})
+                           "earlier_alone": earlier["alone"], "clean": not earlier["recoveries"]})
         # An answer that nobody interrupted is the best one to compare with, so keep it.
         if not earlier or (earlier["recoveries"] and not self.recoveries):
-            self.answers[question] = {"words": words, "recoveries": self.recoveries, "alone": alone}
+            self.answers[question] = {"words": words, "recoveries": self.recoveries, "alone": alone,
+                                      "turn": self.turns[talk]}
+            if len(self.answers) > MOST_ANSWERS:
+                del self.answers[next(iter(self.answers))]      # the oldest one
 
     def replace_spares(self):
         """Start new spares for the ones that were used up, so the next demo has them too."""
@@ -342,10 +383,30 @@ class Demo:
 
     def forget(self, chat):
         """Delete a chat, unless somebody is about to write in it."""
-        busy = self.doing and (chat == self.next_chat or any(
-            turn["number"] in self.turns for turn in self.diary.chat(chat)))
-        if busy or not self.diary.forget(chat):
-            raise Refused("This chat is being written right now. Stop it first, or wait a moment.")
+        with self.lock:             # nobody can begin to write in it while we are here
+            turns = self.diary.chat(chat)
+            busy = self.doing and (chat == self.next_chat or any(
+                turn["number"] in self.turns or turn["finished"] is None for turn in turns))
+            if busy or not self.diary.forget(chat):
+                raise Refused("This chat is being written right now. Stop it first, or wait a moment.")
+        self.forget_words([turn["number"] for turn in turns])
+
+    def forget_words(self, turns):
+        """Take deleted turns out of our own memory too. A page that opens later reads the whole log."""
+        self.answers = {question: answer for question, answer in self.answers.items()
+                        if answer["turn"] not in turns}
+        for place, event in enumerate(self.log):
+            if event["type"] == "asked" and set(turns) & set(event["turns"]):
+                hide = [number in turns for number in event["turns"]]
+                event = {**event, "questions": ["" if gone else text for gone, text in zip(hide, event["questions"])],
+                         "titles": [None if gone else text for gone, text in zip(hide, event["titles"])]}
+                if "saved" in event:
+                    event["saved"] = ["" if gone else text for gone, text in zip(hide, event["saved"])]
+                self.log[place] = event
+            elif event["type"] == "question" and event["turn"] in turns:
+                self.log[place] = {**event, "text": None}
+        self.take_out(lambda event: event["type"] == "token" and event["turn"] in turns)
+        self.happened({"type": "deleted", "turns": turns})
 
     def set_method(self, method):
         if self.several and method not in METHODS_FOR_SEVERAL:
@@ -454,6 +515,10 @@ def make_app(demo):
     def check(turn: int):
         demo.check(turn)
 
+    @app.post("/finish/{turn}")
+    def finish(turn: int):
+        demo.finish_later(turn)
+
     @app.post("/ask-many")
     def ask_many(questions: list[str] = Body(embed=True, min_length=2, max_length=4)):
         demo.ask(questions)
@@ -502,11 +567,12 @@ async def read_along(browser, demo):
             new = len(events)
             if sent == 0:       # the words of older answers are in the diary, so leave them out
                 events = [each for each in events if each["type"] != "token" or each["turn"] in demo.turns]
+            events = [each for each in events if each is not GONE]
+            sent += new
             if events:
                 # Our clock goes along. The page has to know how long ago something was,
                 # and the clock of a phone may be wrong.
                 await browser.send_json({"events": events, "now": time.time()})
-                sent += new
             # Rest a moment. The page never says anything, but listening while we rest
             # means that we hear it leave.
             with suppress(TimeoutError):

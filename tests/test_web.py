@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from web.server import Demo, make_app, port_is_taken, read_options, worth_printing
+from web.server import GONE, Demo, make_app, port_is_taken, read_options, worth_printing
 from web.tasks import best_passages, cut
 
 ANSWER = ("A ceiling fan does not make the air colder. It moves the air over your skin, and "
@@ -152,7 +152,7 @@ class FakeCoordinator:
             for n in range(n + 1, len(words) + 1):
                 self.one_word(entry, n, words[n - 1])
                 yield words[n - 1]
-        self.finish(entry, n)
+        self.finish(entry, n, stopped=n < len(words))
 
     def one_word(self, entry, n, text, **talk):
         self.may_write.acquire()
@@ -162,8 +162,8 @@ class FakeCoordinator:
         self.diary.write(entry["number"], n, text)
         self.tell("token", n=n, id=n, text=text, ms=self.slowness * 1000, **talk)
 
-    def finish(self, entry, tokens, **talk):
-        self.diary.finish(entry["number"])
+    def finish(self, entry, tokens, stopped=False, **talk):
+        self.diary.finish(entry["number"], stopped)
         self.tell("done", tokens=tokens, seconds=1.0, **talk)
 
     def close(self):
@@ -188,7 +188,7 @@ class FakeLine(FakeCoordinator):
                         self.finish(unfinished.pop(talk), n, talk=talk)
         except GeneratorExit:               # the real one finishes the others as well if it is stopped
             for talk, entry in unfinished.items():
-                self.finish(entry, n, talk=talk)
+                self.finish(entry, n, stopped=True, talk=talk)
 
 
 def pieces(question):
@@ -500,16 +500,47 @@ def test_three_answers_are_finished_after_a_crash(path):
         "".join(pieces(question)) for question in THREE]
 
 
-def test_only_the_newest_answer_is_finished_after_a_crash(path):
+def test_an_older_answer_stays_cut_off_until_somebody_wants_it(path):
+    """It must never look finished. Two questions within one second are still two questions."""
     demo, browser = crash_and_restart(path)
-    demo.diary.begin("An old question", [1], 96, True, model=demo.model)
-    with demo.diary.database:
-        demo.diary.database.execute("UPDATE conversations SET started = started - 60")
+    old = demo.diary.begin("An old question", [1], 96, True, model=demo.model)
+    demo.diary.write(old, 1, "A")
     ask(browser, demo)
     write(demo, 5)
-    after, _ = crash_and_restart(path)
+    after, browser = crash_and_restart(path)
     assert after.log[1]["questions"] == ["Why?"]
-    assert [each["question"] for each in after.diary.unfinished()] == ["Why?"]
+    finish(after)
+    turn, = browser.get(f"/chats/{old}").json()
+    assert turn["words"] == "A" and turn["finished"] is None
+    assert browser.post(f"/check/{old}").status_code == 409         # half an answer proves nothing
+    assert browser.post(f"/finish/{old}").status_code == 200
+    finish(after)
+    turn, = browser.get(f"/chats/{old}").json()
+    assert turn["words"] == ANSWER and turn["finished"] and not turn["stopped"]
+    assert browser.post(f"/finish/{old}").status_code == 409
+
+
+def test_a_failed_answer_is_finished_although_a_later_one_was(path):
+    demo, browser = crash_and_restart(path)
+    failed = demo.diary.begin("Why?", [1], 96, True, model=demo.model)
+    for _ in range(60):                             # the history only shows the newest 50
+        demo.diary.finish(demo.diary.begin("Later", [1], 96, True, model=demo.model))
+    after, browser = crash_and_restart(path)
+    assert after.log[1]["turns"] == [failed]
+    finish(after)
+    turn, = browser.get(f"/chats/{failed}").json()
+    assert turn["words"] == ANSWER and turn["finished"]
+
+
+def test_three_answers_belong_together_however_slow_the_disk_was(path):
+    demo, browser = crash_and_restart(path)
+    ask_three(browser, demo)
+    write(demo, 20)
+    with demo.diary.database:
+        demo.diary.database.execute("UPDATE conversations SET started = started + 5 * number")
+    after, _ = crash_and_restart(path)
+    assert after.log[1]["questions"] == THREE
+    finish(after)
 
 
 def test_another_model_does_not_finish_the_answer(path):
@@ -519,7 +550,11 @@ def test_another_model_does_not_finish_the_answer(path):
     after, browser = crash_and_restart(path, model="other")
     assert types(after.log) == ["loading", "ready", "free"]
     turn, = browser.get("/chats/1").json()
-    assert turn["words"] == "A ceiling fan does not" and turn["finished"]
+    assert turn["words"] == "A ceiling fan does not" and turn["finished"] is None
+    refused = browser.post("/finish/1")
+    assert refused.status_code == 409 and "Another model" in refused.json()["problem"]
+    again, _ = crash_and_restart(path)              # the right model goes on with it
+    assert again.log[1]["questions"] == ["Why?"]
 
 
 def test_a_folder_without_weights_is_no_model(tmp_path):
@@ -727,10 +762,83 @@ def test_stop_keeps_what_was_written(browser, demo):
     demo.may_write.release()                        # it notices at the next word
     wait_until(lambda: demo.doing is None)
     turn, = browser.get(f"/chats/{demo.turns[0]}").json()
-    assert turn["words"] == "A ceiling fan does not" and turn["finished"]
+    assert turn["words"] == "A ceiling fan does not" and turn["finished"] and turn["stopped"]
     assert "stopped" in types(demo.log) and "error" not in types(demo.log)
     say(browser, demo, "And then?", turn["number"])
     assert len(browser.get(f"/chats/{turn['number']}").json()) == 2
+
+
+@pytest.mark.parametrize("first", ["delete", "ask"])
+def test_deleting_and_asking_at_the_same_moment(browser, demo, monkeypatch, first):
+    """Two tabs. One of them has to lose, and the words of the other one must be safe."""
+    chat = say(browser, demo, "Why?")
+    forget, connect_for, replies = demo.diary.forget, demo.connect_for, []
+    other = threading.Thread(target=lambda: replies.append(
+        browser.post("/ask", json={"question": "And then?", "chat": chat}) if first == "delete"
+        else browser.delete(f"/chats/{chat}")))
+
+    def let_the_other_one_in(result):
+        other.start()
+        other.join(0.5)
+        return result()
+    if first == "delete":
+        demo.may_write.release(3)
+        monkeypatch.setattr(demo.diary, "forget", lambda number: let_the_other_one_in(lambda: forget(number)))
+        mine = browser.delete(f"/chats/{chat}")
+    else:
+        monkeypatch.setattr(demo, "connect_for", lambda several: let_the_other_one_in(lambda: connect_for(several)))
+        mine = browser.post("/ask", json={"question": "And then?", "chat": chat})
+        wait_until(lambda: replies)
+    other.join()
+    finish(demo)
+    assert (mine.status_code, replies[0].status_code) == (200, 409)
+    [(rows,)] = demo.diary._look_up("SELECT COUNT(*) FROM conversations")
+    [(words,)] = demo.diary._look_up("SELECT COUNT(*) FROM tokens")
+    length = len(pieces("Why?"))
+    assert (rows, words) == ((1, 0) if first == "delete" else (2, 2 * length))
+
+
+def test_a_refused_question_does_not_protect_its_chat(browser, demo):
+    kept, unwanted = say(browser, demo, "Why?"), say(browser, demo, "How?")
+    browser.post("/ask", json={"question": "More", "chat": kept})
+    assert browser.post("/ask", json={"question": "More", "chat": unwanted}).status_code == 409
+    assert browser.delete(f"/chats/{unwanted}").status_code == 200
+    assert browser.delete(f"/chats/{kept}").status_code == 409
+    finish(demo)
+
+
+@pytest.mark.parametrize("which", ["the last", "an older one", "one of three"])
+def test_a_deleted_chat_is_never_sent_again(browser, demo, which):
+    if which == "one of three":
+        ask_three(browser, demo)
+        finish(demo)
+        gone, secret = demo.turns[1], THREE[1]
+    else:
+        secret = "My secret question"
+        gone = say(browser, demo, secret)
+        if which == "an older one":
+            say(browser, demo, "Why?")
+    kept = [number for number in demo.turns if number != gone]
+    with browser.websocket_connect(LIVE) as connected:
+        read(connected, sum(each["type"] != "token" or each["turn"] in demo.turns for each in demo.log))
+        assert browser.delete(f"/chats/{gone}").status_code == 200
+        news, = read(connected, 1)                  # once, and nothing before it is sent again
+        assert (news["type"], news["turns"]) == ("deleted", [gone])
+    with browser.websocket_connect(LIVE) as new:
+        events = new.receive_json()["events"]
+    assert secret not in str(events) and GONE not in events
+    assert {each["turn"] for each in events if each["type"] == "token"} == set(kept)
+    assert gone not in [each["turn"] for each in demo.answers.values()]
+
+
+def test_the_log_does_not_keep_old_words(browser, demo):
+    for question in ("One", "Two", "Three"):
+        say(browser, demo, question)
+    assert {each["turn"] for each in events_of(demo, "token")} == {2, 3}
+    for number in range(60):
+        demo.turns = [number]
+        demo.compare(0, (number,), "words", alone=True)
+    assert len(demo.answers) == 50
 
 
 def test_a_stopped_answer_is_not_compared(browser, demo):
@@ -786,6 +894,26 @@ def test_a_plug_can_be_pulled_during_a_check(browser, demo):
     assert browser.get(f"/chats/{chat}").json()[0]["pauses"] == []
 
 
+@pytest.mark.parametrize("pulled_before", [False, True])
+@pytest.mark.parametrize("pulled_now", [False, True])
+def test_what_a_check_proves(browser, demo, pulled_before, pulled_now):
+    """Only an answer that nobody interrupted shows what comes without a pulled plug."""
+    ask(browser, demo)
+    write(demo, 3)
+    if pulled_before:
+        browser.post("/kill/1")
+    finish(demo)
+    browser.post(f"/check/{demo.turns[0]}")
+    wait_until(lambda: demo.again == [])
+    demo.may_write.release(3)
+    wait_until(lambda: len(demo.again or []) == 3)
+    if pulled_now:
+        browser.post("/kill/2")
+    finish(demo)
+    compared = events_of(demo, "compared")[-1]
+    assert (compared["same"], compared["pulls"], compared["clean"]) == (True, pulled_before, not pulled_now)
+
+
 def test_only_finished_answers_can_be_checked(browser, demo):
     assert browser.post("/check/1").status_code == 409
     ask(browser, demo)
@@ -815,7 +943,10 @@ def test_a_use_case_starts_a_chat(browser, demo, name, details, title):
     ("summarise", {"text": "  "}, "Add a text first"),
     ("summarise", {"text": "x" * 6001}, "6,001 letters"),
     ("translate", {"text": "x", "tongue": "French"}, "out of date"),
+    ("translate", {"text": "x", "language": "Klingon"}, "out of date"),
     ("rewrite", {"text": "x", "style": "pirate"}, "out of date"),
+    ("notes", {"notes": "😀" * 3000, "question": "What is here?"}, "no words in them"),
+    ("notes", {"notes": "?! " * 1500, "question": "What is here?"}, "no words in them"),
     ("notes", {"notes": "x", "question": ""}, "Add a question first"),
 ])
 def test_use_cases_say_what_is_wrong(browser, demo, name, details, problem):
