@@ -139,11 +139,12 @@ The published measurements in `bench/results` stay as they are, and the page "Re
 
 - Qwen2.5-0.5B is a very small model. It writes fluent sentences, but it makes mistakes. Once it translated "water" as "coffee", and a summary turned 40 lakh into 40 million. The app keeps the model's words safe, and it can't make them right.
 - This small model fits into one computer, and there you don't need to split it. Splitting is for models that don't fit. I used a small one so that hundreds of runs are possible.
-- All programs together need 43% more memory than the library, because each one loads PyTorch. That was measured with three workers and no spare, after 8 tokens. The spare of the app needs more on top, and I haven't measured how much.
+- All programs together need 43% more memory than the library, because each one loads PyTorch. That was measured with three workers and no spare, after 8 tokens. A spare that reads along needs another 0.82 GB, as much as a worker (`python -m bench.memory --model model --split 3 --spares 1`, on my laptop).
 - The short pause needs a worker that closes its connections. If a laptop freezes or its network is cut, noticing it takes 1.0 to 1.3 s more with the normal setting.
 - On a very bad network, a healthy worker can be taken for a dead one. In a test where the connections dropped out again and again, that happened 3 times in 24 s on Windows and never on Linux. The words stayed right, but each false alarm costs a pause.
 - A worker gets at most 120 seconds for one piece of work. After that it counts as stuck, even if it still answers.
 - Only worker 2 has a spare that reads along. If another worker dies, the spare first has to load its layers and read the whole log.
+- After a death, the app starts a new spare while the answer goes on. That takes several seconds. If a second worker dies before the new spare is ready, the answer has to wait for a new program. I saw a pause of 8.9 s in such a case.
 - For the speed test, each program could use one processor core, as if it were a laptop of its own. So the split model had more cores in total. It makes a single answer no faster.
 - On a slow network it gets slow: with 50 ms delay each way, a token takes 3.5 times as long.
 - The words stay the same because the most likely token always wins. The scores themselves change by up to 0.00005 after a recovery, since reading many tokens at once rounds differently. In these runs the best token was always at least 0.028 ahead. In theory, a closer tie could go the other way.
