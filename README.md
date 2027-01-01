@@ -4,9 +4,9 @@
 
 A chatbot on your own computer. Its language model is split over several programs or laptops. Kill one in the middle of a sentence, and the answer goes on, word for word the same.
 
-![Worker 2 was unplugged while the model was writing. A spare took over after 0.16 seconds and the text is unchanged.](docs/pictures/finished.png)
+![A chat with two answers. Worker 2 was unplugged in the middle of both, and a spare took over after 0.06 and 0.10 seconds. The first answer was checked: word for word the same.](docs/pictures/finished.png)
 
-The small orange plug in the text marks the spot where worker 2 was killed.
+The small orange plugs in the text mark the spots where worker 2 was killed. These answers are short, so the pauses are too. The table below measures them after 300 tokens.
 
 ## What you can do with it
 

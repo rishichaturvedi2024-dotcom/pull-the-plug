@@ -15,6 +15,7 @@ let chat = null;        // the number of the chat on the screen, or null for a n
 let turns = [];         // its turns, oldest first
 let page, thread;
 const shown = new Map();        // turn number -> its <article>
+let toCheck = null;     // a turn whose check begins when the new spare is ready
 
 /** The page for one chat. `number` is null for a new one. */
 export async function showChat(place, number) {
@@ -39,6 +40,7 @@ export async function showChat(place, number) {
 
 export function leaveChat() {
   page = null;
+  toCheck = null;
 }
 
 function drawWelcome() {
@@ -123,10 +125,14 @@ function drawTools(turn, place, live) {
     setTimeout(() => { copy.lastChild.textContent = "Copy"; }, 2000);
   };
   // After a pulled plug, "the same words" is a claim. This button is the proof, so it stands out.
-  const prove = turn.marks.length > 0 && turn.same === null && !picture.check;
+  const prove = turn.marks.length > 0 && turn.same === null && !picture.check && toCheck !== turn.number;
   const check = h("button", { class: prove ? "button second" : "quiet", type: "button", title: "Writes the same answer again and compares every word" },
     icon("again"), "Check the words");
-  check.onclick = () => attempt(notice, () => call("POST", `/check/${turn.number}`));
+  check.onclick = () => {
+    if (picture.free || isBusy()) return attempt(notice, () => call("POST", `/check/${turn.number}`));
+    toCheck = turn.number;      // a new spare is starting, which takes some seconds
+    drawTools(turn, place, live);
+  };
   place.replaceChildren(
     ...(turn.words ? [copy] : []),
     ...(turn.done && turn.tokens ? [check] : []),
@@ -139,6 +145,7 @@ function verdict(turn) {
   if (picture.check?.turn === turn.number) {
     return say("", `Writing it again, ${picture.check.tokens} of ${picture.check.of} tokens`);
   }
+  if (toCheck === turn.number) return say("", "The check begins when the new spare is ready");
   if (turn.failed) return say("bad", `Broken off. ${picture.problem}`, "different");
   if (turn.same === true) {
     return say("good", turn.marks.length ? "Word for word the same without a pulled plug" : "Word for word the same", "same");
@@ -154,6 +161,11 @@ function verdict(turn) {
 onChange((events) => {
   if (!page) return;
   drawButton();
+  if (toCheck && (picture.free || isBusy())) {
+    const number = toCheck;
+    toCheck = null;
+    if (picture.free) call("POST", `/check/${number}`).catch(() => {});        // the button is still there
+  }
   if (!chat) return;
   if (!thread?.isConnected || !turns.length) return;    // still loading
   addNewTurns();

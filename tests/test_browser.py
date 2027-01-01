@@ -443,6 +443,29 @@ def test_how_it_works(app, open_page):
     expect(page.locator("#method-now")).to_contain_text("Method: Replay")
 
 
+def test_the_notes_of_a_dead_worker_are_gone(app, open_page):
+    page = open_page(app, "how")
+    notes = page.locator("[data-part=notes2]")
+    for step in range(1, 7):
+        expect(page.locator(".step-count")).to_have_text(f"{step} of 6")
+        expect(notes).to_have_class("" if step in (3, 4) else "hidden")
+        page.get_by_role("button", name="Start again" if step == 6 else "Next").click()
+
+
+def test_a_short_pause_fills_its_bar_too(app, page):
+    page.goto(app.home + "#/how")
+    filled = page.evaluate("""async () => {
+        const { picture, onChange } = await import("/static/js/live.js");
+        const { showHow } = await import("/static/js/how.js");
+        picture.pauses = [{ stage: 1, replayed: 21, seconds: { notice: 0, find: 0.001, replay: 0.066, total: 0.067 } }];
+        showHow(document.getElementById("page"));
+        const bars = document.querySelectorAll(".timeline .bar");
+        const bar = bars[bars.length - 1];
+        return [...bar.children].reduce((sum, part) => sum + part.getBoundingClientRect().width, 0) / bar.clientWidth;
+    }""")
+    assert filled > 0.98
+
+
 def test_results(app, open_page):
     page = open_page(app, "results")
     expect(page.get_by_role("heading", level=1)).to_contain_text("seconds instead of")
@@ -477,6 +500,21 @@ def test_an_empty_history(app, open_page):
     page = open_page(app, "history")
     page.get_by_role("link", name="Start a chat").click()
     expect(page.locator(".welcome")).to_be_visible()
+
+
+def test_a_check_waits_for_the_new_spare(app, page):
+    """After a pulled plug, the app is busy with a new spare for a while. A press must not get lost."""
+    gate, start = threading.Event(), app.demo.cluster.start_spare
+    app.demo.cluster.start_spare = lambda: (gate.wait(20), start())[1]
+    ask(page)
+    app.write(3)
+    pull(page).click()
+    app.demo.may_write.release(10_000)
+    expect(page.locator("#status")).to_contain_text("The answer is complete")
+    page.get_by_role("button", name="Check the words").click()
+    expect(page.locator(".verdict")).to_contain_text("begins when the new spare is ready")
+    gate.set()
+    expect(page.locator(".verdict")).to_contain_text("Word for word the same")
 
 
 def test_a_new_chat_invites_again(app, page):

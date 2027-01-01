@@ -12,9 +12,9 @@ const STEPS = [
     text: "A language model is a stack of layers. This one has 24. Each worker program loads eight of them from the disk, so no program needs room for the whole model." },
   { title: "Every word makes a round trip", on: "w1 w2 w3 wires packet c",
     text: "The coordinator turns your question into numbers and sends them through worker 1, 2 and 3. What comes out at the end is the next word. Then the round starts again with that word." },
-  { title: "The workers remember, the coordinator keeps a log", on: "w1 w2 w3 wires c memory log",
+  { title: "The workers remember, the coordinator keeps a log", on: "w1 w2 w3 wires c memory notes2 log",
     text: "A worker keeps notes about every word it has read. They are big, and they die with the program. So the coordinator writes down everything that it sends. That log is small, and the notes can be made again from it." },
-  { title: "The spare reads along", on: "w1 w2 w3 wires c memory log spare read", from: 720,
+  { title: "The spare reads along", on: "w1 w2 w3 wires c memory notes2 log spare read", from: 720,
     text: "A fourth program has the same layers as worker 2. It reads worker 2's part of the log in small batches, in the background. So it knows nearly everything that worker 2 knows." },
   { title: "Somebody pulls the plug", on: "w1 w3 c memory log spare read dead", from: 196,
     text: "Worker 2 is gone in the middle of a sentence. Its connection breaks, and the coordinator notices that at once. If a worker only freezes, it takes one second without an answer to a \"Are you there?\"." },
@@ -101,7 +101,7 @@ function scene() {
       <text x="${x + 14}" y="66">Worker ${n}</text>
       ${[0, 1, 2, 3].map((i) => `<rect class="block" x="${x + 14}" y="${78 + i * 13}" width="62" height="9" rx="2"/>`).join("")}
       <text class="small" x="${x + 14}" y="149">layers ${first}–${first + 7}</text></g>
-    <g data-part="memory" ${n === 2 ? 'class="notes-2"' : ""}>${[0, 1, 2].map((i) => `<path class="wire" style="stroke-width:2" d="M${x + 90} ${84 + i * 14}h28"/>`).join("")}</g>`;
+    <g data-part="${n === 2 ? "notes2" : "memory"}">${[0, 1, 2].map((i) => `<path class="wire" style="stroke-width:2" d="M${x + 90} ${84 + i * 14}h28"/>`).join("")}</g>`;
   return drawing(`<svg class="scene" viewBox="0 0 720 340" role="img" aria-label="Three workers in a row, the coordinator with its log below them, and a spare on the right">
     ${worker(30, 1, 1)}${worker(206, 2, 9)}${worker(382, 3, 17)}
     <g data-part="dead"><rect x="206" y="40" width="132" height="120" rx="9" fill="#eaf4ef" stroke="#142a21" stroke-width="2" stroke-dasharray="6 6"/>
@@ -132,7 +132,8 @@ function drawLast() {
   const parts = [["t1", "To notice", notice], ["t2", "To get the spare ready", find], ["t3", "To read what it missed", replay]];
   last.replaceChildren(h("div", { class: "timeline" },
     h("p", {}, `${workerName(pause.stage)} was lost. The pause was `, h("strong", {}, `${total.toFixed(2)} s`), "."),
-    h("div", { class: "bar", role: "img", "aria-label": explainPause(pause), style: "margin-top: 12px" }, parts.map(([kind, , time]) => h("i", { class: kind, style: `flex: ${time} 0 0` }))),
+    // In milliseconds: parts that add up to less than 1 would leave the rest of the bar empty.
+    h("div", { class: "bar", role: "img", "aria-label": explainPause(pause), style: "margin-top: 12px" }, parts.map(([kind, , time]) => h("i", { class: kind, style: `flex: ${time * 1000} 0 0` }))),
     h("dl", {}, parts.map(([kind, name, time]) => h("div", {}, h("dt", {}, h("i", { class: kind }), name), h("dd", {}, `${Math.round(time * 1000)} ms`))))));
 }
 
