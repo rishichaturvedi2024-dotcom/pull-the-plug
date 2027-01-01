@@ -33,6 +33,7 @@ class Team:
         self.diary = diary
         self.spares = [tuple(address) for address in spares]  # everybody who has no stage
         self.reserved = set()                                 # spares that a thread is talking to
+        self.doubtful = set()                                 # addresses that failed the last time
         self.pauses = []
         self.logs = []          # one for each conversation that is going on
         self.links = []         # one for each stage
@@ -53,6 +54,10 @@ class Team:
             except Closed:
                 self.links.append(None)  # we find somebody else below
                 self.spares.append(tuple(address))
+        for stage in in_a_wrong_place(self.links):
+            self.links[stage].close()
+            self.spares.append(self.links[stage].address)
+            self.links[stage] = None
         try:
             self.layers = share_of_each(self.links, load_config(model_path).num_hidden_layers)
             # Start higher than any number the workers have seen from an earlier coordinator.
@@ -223,11 +228,12 @@ class Team:
                 self.reserved.add(address)
             return free
 
-    def release(self, address):
-        """This spare did not work. Put it at the end of the list, it may come back one day."""
+    def release(self, address, failed=False):
+        """We don't talk to this spare any more. If it failed, it may still come back one day."""
         with self.lock:
             self._remove_spare(address)
             self.spares.append(address)
+            (self.doubtful.add if failed else self.doubtful.discard)(address)
 
     def put_to_work(self, stage, link):
         """From now on this worker runs the stage, and we tell the world how it is doing."""
@@ -240,6 +246,7 @@ class Team:
         with self.lock:
             self.links[stage] = link
             self._remove_spare(link.address)
+            self.doubtful.discard(link.address)
         link.heartbeat.report_to(on_beat, on_dead)
 
     def retire(self, link):
@@ -251,6 +258,7 @@ class Team:
             reborn = any(other.address == link.address and not other.closed for other in self.links)
             if not reborn and link.address not in self.spares:
                 self.spares.append(link.address)
+                self.doubtful.add(link.address)
 
     def _remove_spare(self, address):
         self.reserved.discard(address)
@@ -276,6 +284,24 @@ class Speller:
         new = text[len(self.shown):]
         self.shown = text
         return new
+
+
+def in_a_wrong_place(links):
+    """Stages whose worker holds the layers of another stage.
+
+    This happens after a crash of the coordinator. If a worker lost its connection for a moment,
+    somebody else got its stage, and it became the warm spare of another one. A new coordinator
+    is started with the old list of addresses, and finds it there.
+    """
+    wrong, first = [], 0  # `first` is the layer that comes next, or None if we can't know
+    for stage, link in enumerate(links):
+        others = [other.layers for other in links if other and other is not link]
+        if link and link.layers and link.layers in others and first not in (None, link.layers[0]):
+            wrong.append(stage)
+            first = None
+        else:
+            first = link.layers[1] + 1 if link and link.layers else None
+    return wrong
 
 
 def share_of_each(links, count):

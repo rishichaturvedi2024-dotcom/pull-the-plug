@@ -410,6 +410,18 @@ def test_traffic(make_team, reference):
     assert 0 < bytes_for_spare["follow"] < bytes_for_spare["spare"]
 
 
+def test_a_new_coordinator_finds_a_worker_in_the_wrong_place(crew, reference):
+    """Worker 0 lost its connection, a spare took its stage, and it became the warm spare of
+    stage 1. Then the coordinator died. The next one is started with the old list of addresses."""
+    addresses = crew.ready()
+    for address, layers in ((addresses[0], [2, 3]), (addresses[3], [0, 1])):
+        with closing(Link(address, every=0.2, patience=30)) as link:
+            link.load(layers)
+    with closing(Coordinator(crew.model_path, addresses[:3], addresses[3:4], patience=5.0)) as team:
+        assert [link.address for link in team.links] == [addresses[3], *addresses[1:3]]
+        assert list(team.generate(QUESTION, 10)) == reference[0][:10]
+
+
 def test_a_spare_that_arrives_during_the_search_is_not_useless(make_team, monkeypatch):
     team = make_team()
 

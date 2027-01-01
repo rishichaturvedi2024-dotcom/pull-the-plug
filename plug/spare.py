@@ -24,10 +24,15 @@ LONGEST_QUEUE = 64  # jobs that may wait for a slow warm spare
 KNOCK = 0.5
 
 
-def find_worker(team, stage, purpose="stages"):
-    """The first spare that answers and can load the layers of this stage."""
+def find_worker(team, stage, purpose="stages", doubtful=True):
+    """The first spare that answers and can load the layers of this stage.
+
+    Without `doubtful`, we don't even try the ones that failed the last time.
+    """
     trouble = "there is none"
     for address in list(team.spares):
+        if address in team.doubtful and not doubtful:
+            continue
         if team.reserve(address):  # if not, another thread is just talking to it
             try:
                 return hire(team, address, stage, purpose)
@@ -47,7 +52,7 @@ def hire(team, address, stage, purpose="stages"):
     except Closed:
         if link:
             link.close()
-        team.release(address)
+        team.release(address, failed=True)
         raise
 
 
@@ -124,7 +129,7 @@ class WarmSpare:
         except Closed:
             self.useless = {self.link.address}
             self.link.close()
-            self.team.release(self.link.address)
+            self.team.release(self.link.address, failed=True)
             self.link = None
 
     def _store(self, log, position, memory):

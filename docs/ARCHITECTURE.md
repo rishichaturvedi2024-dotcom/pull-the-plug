@@ -160,9 +160,12 @@ There is one idea: **a replacement whose memory ends at token k needs the log fr
 
 Finding a replacement, in order:
 
-1. for `spare`, the warm spare that protects this stage
-2. any address in the spares list that answers (it is told to `load` the layers)
-3. start a new local worker program
+1. the warm spare, if it protects this stage
+2. if it protects another stage: a spare that did not fail the last time, and if there is none, the warm spare itself. It has to load other layers and read the whole log
+3. any address in the spares list that answers (it is told to `load` the layers). Workers that failed may be back
+4. start a new local worker program
+
+Step 2 comes before step 3 because of Windows, which takes half a second to say that nobody is there.
 
 The log is replayed in one go. This is about seven times faster than repeating the original small steps, but the rounding differs slightly, so scores can move by a few hundred-thousandths. The top two scores are nearly always much further apart than that, so the words stay the same. The tests check this instead of assuming it.
 
@@ -181,7 +184,7 @@ class Coordinator:
     def close(self)
 ```
 
-- `workers` and `spares` are lists of `(host, port)`. Workers are given in layer order, and the coordinator checks that their layers join up and cover the model.
+- `workers` and `spares` are lists of `(host, port)`. Workers are given in layer order, and the coordinator checks that their layers join up and cover the model. If a worker holds the layers of another stage, because an earlier coordinator gave it another job, it becomes a spare and its stage gets somebody else.
 - `start_local` is a function `(first, last) -> (host, port)` used when no spare answers.
 - `spares` is a public list. Another part of the program (the dashboard) may append an address to it while the coordinator runs.
 - The top score always wins, so the same question always gives the same answer. The library's own `generate` applies this model's `repetition_penalty` of 1.1 unless told not to, so every comparison passes `do_sample=False, repetition_penalty=1.0`.

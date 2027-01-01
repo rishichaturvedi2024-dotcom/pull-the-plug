@@ -114,6 +114,12 @@ Without `--spare-addresses` nobody can take over, and the answer breaks off when
 
 `python -m pytest` starts real worker processes with a tiny random model, kills or freezes them at random moments, and compares every token with the original library. That includes deaths while the question is being read, two in a row, a replacement that dies during the recovery, and a killed coordinator. GitHub runs 100 random cases for one conversation and 100 for several, on Windows and Linux, with every push.
 
+**Not only random moments, but every moment.** Luck can miss the one moment that matters. So [`tests/test_every_moment.py`](tests/test_every_moment.py) runs the real recovery code in a [pretend world](tests/simulation.py), where a message is a function call and a checksum takes the place of the model. There it breaks message 1, then message 2, and so on, and after that every pair of messages. Workers die, connections break, old messages arrive late, and the coordinator dies too. These are about 90,000 runs in a few minutes, and the words must be right in each one.
+
+- It found a bug in a combination that the random kills don't try. A worker lost its connection for a moment and came back as the spare of another worker. If the coordinator crashed after that, the next one refused to start.
+- To see that this test isn't blind, it takes safety rules out of the code on purpose, and has to notice every time.
+- It only covers one conversation at a time. Several at once are tested with random kills.
+
 The app itself is tested by clicking through it in a real browser, with pretend workers behind it: `pip install playwright`, `playwright install chromium`, `python -m pytest tests/test_browser.py`.
 
 To repeat the measurements (about an hour):

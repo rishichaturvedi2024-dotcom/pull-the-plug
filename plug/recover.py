@@ -164,17 +164,25 @@ class Recovery:
             if link:
                 return link, seen, self.method
         cold = "restart" if self.method == "restart" else "replay"
-        try:
-            return find_worker(self.team, stage), {}, cold
-        except Closed as problem:
-            trouble = str(problem)
         if self.warm and stage != self.protect:
-            # Nobody else is left, so the warm spare has to change jobs.
+            try:
+                return find_worker(self.team, stage, doubtful=False), {}, cold
+            except Closed:
+                pass
+            # Nobody else is left, so the warm spare has to change jobs. Workers that failed
+            # may be back, but asking a dead one takes half a second on Windows. This one lives.
             link, _ = self.warm.take()
             if link:
                 link.close()
                 self.team.release(link.address)
-                return find_worker(self.team, stage), {}, cold
+                try:
+                    return find_worker(self.team, stage, doubtful=False), {}, cold
+                except Closed:
+                    pass  # it died just now
+        try:
+            return find_worker(self.team, stage), {}, cold
+        except Closed as problem:
+            trouble = str(problem)
         if not self.start_local:
             raise Closed(trouble)
         try:
