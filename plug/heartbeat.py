@@ -125,6 +125,7 @@ class Link:
         self.address = tuple(address)
         self.purpose = purpose
         self.traffic = {"stages": 0, "spare": 0}
+        self.worked = None      # the seconds that the worker needed for the last read()
         self.owner = owner
         self.closed = False
         self.quiet_since = time.perf_counter()  # when we last heard anything on this connection
@@ -160,7 +161,8 @@ class Link:
         about = {"run": run, "position": position}
         question = {"type": "run", **self._from_us(run, talk), "position": position,
                     "want_memory": want_memory, "want_output": want_output}
-        _, output = self._ask(question, "result", grid, about)
+        result, output = self._ask(question, "result", grid, about)
+        self.worked = result["seconds"]
         memory = None
         if want_memory:
             try:

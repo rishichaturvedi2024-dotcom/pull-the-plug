@@ -342,6 +342,23 @@ def test_a_stage_that_does_not_exist_cannot_be_protected(make_team):
         make_team(method="follow", protect=[1, 3])
 
 
+def test_the_flight_recorder(make_team, crew, reference):
+    """Each token says when it visited which stage, and a pulled plug leaves its mark."""
+    team = make_team(method="follow")
+    before_sending(team, 1, 30, lambda: crew.kill(team.links[1].address))
+    check(team, reference)
+    tokens = of_type(team, "token")
+    died = [(n, hop) for n, event in enumerate(tokens) for hop in event["hops"] if hop["work"] is None]
+    assert [(n, hop["stage"]) for n, hop in died] == [(30, 1)]
+    assert died[0][1]["ms"] >= 1000 * team.pauses[0]["seconds"]["total"]
+    for event in tokens[:30] + tokens[31:]:
+        assert [hop["stage"] for hop in event["hops"]] == [0, 1, 2]
+        assert all(0 <= hop["work"] <= hop["ms"] for hop in event["hops"])
+        began = [hop["began"] for hop in event["hops"]]
+        assert began == sorted(began)
+    assert sum(event["tokens"] for event in of_type(team, "followed")) >= len(QUESTION) + 16
+
+
 def test_a_dead_warm_spare_is_not_missed(make_team, crew, reference):
     """First the spare dies, and nobody should notice. Then the stage it protected dies as well."""
     team = make_team(method="spare", spares=1, start_local=lambda first, last: crew.living()[-1])

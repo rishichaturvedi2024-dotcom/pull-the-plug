@@ -111,7 +111,7 @@ class Line(Team):
                 self.save(entry, token, text)
                 now = time.perf_counter()
                 self.emit("token", talk=talk, n=len(answer), id=token, text=text,
-                          ms=1000 * (now - last_token_at[talk]))
+                          ms=1000 * (now - last_token_at[talk]), hops=log.take_hops())
                 last_token_at[talk] = now
                 yield talk, token, text
                 if complete:
@@ -179,7 +179,7 @@ class Line(Team):
                 self.queues[stage + 1].put((log, grid))
 
     def _read(self, stage, log, grid):
-        began = time.perf_counter()
+        clock, began = time.time(), time.perf_counter()
         position = log.length(stage)
         log.add(stage, grid)  # first the log, then the network, as in coordinator.py
         try:
@@ -187,8 +187,10 @@ class Line(Team):
             if position == 0:
                 link.start(self.run_number, log.talk)
             output, _ = link.read(self.run_number, position, grid, log.talk)
+            log.hop(stage, clock, time.perf_counter() - began, link.worked)
         except Closed:
             _, output = self.recovery.recover(stage, log, grid.shape[1], began)
+            log.hop(stage, clock, time.perf_counter() - began)
         self.recovery.feed_spare(stage, log, grid.shape[1], time.perf_counter() - began)
         return output
 

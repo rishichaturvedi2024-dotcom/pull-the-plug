@@ -1,0 +1,175 @@
+// The flight recorder: every word of the newest answer on its way through the workers.
+//
+// Each worker has a row, and time runs from left to right. A block is one visit: the time
+// between sending something to a worker and getting its answer. The places come from two
+// numbers in the style of a block, --at and --long, both in seconds. The style sheet multiplies
+// them by --scale, so a closer look only changes that one number and draws nothing again.
+
+import { h, many, workerName } from "./tools.js";
+import { onChange, picture } from "./live.js";
+
+const LOOKS = [["all", "Whole answer"], ["near", "Seconds"], ["close", "Single words"]];
+const WIDTH = { near: 320, close: 1600 };       // how many pixels a second gets
+const PAUSE = [["t1", "To notice", "notice"], ["t2", "To get the spare ready", "find"], ["t3", "To read what it missed", "replay"]];
+
+let parts = null;       // the elements of the open page
+let drawn = null;       // the flight on the screen, and how much of it
+let look = "near", chosen = null;
+
+export function showRecorder(page) {
+  const choices = h("div", { class: "looks", role: "radiogroup", "aria-label": "How close to look" }, LOOKS.map(([value, name]) =>
+    h("label", {}, h("input", { type: "radio", name: "look", value, checked: value === look, onchange: () => { look = value; setScale(); showChosen(); } }), h("span", {}, name))));
+  parts = {
+    empty: h("p", {}, "There is no answer to look at yet. ", h("a", { href: "#/chat" }, "Ask something"), ", and come back here while it is being written."),
+    names: h("div", { class: "names", "aria-hidden": "true" }), rows: h("div", { class: "rows" }),
+    word: h("div", { class: "one-word", "aria-live": "polite" }), sums: h("div", { class: "sums" }),
+  };
+  parts.scroller = h("div", { class: "scroller", tabindex: "0", role: "group", "aria-label": "The flight. Use the arrow keys to go from word to word." }, parts.rows);
+  parts.full = h("div", {}, choices,
+    h("div", { class: "flight" }, parts.names, parts.scroller),
+    h("ul", { class: "legend" }, [["work", "computing"], ["way", "on the way"], ["spare", "a spare reading"], ["t1", "noticing a pulled plug"], ["t2", "getting the spare"]].map(([kind, name]) => h("li", {}, h("i", { class: kind }), name))),
+    h("div", { class: "pick" }, parts.word, h("div", { class: "moves" },
+      h("button", { class: "button second", type: "button", onclick: () => choose(chosen - 1) }, "Word before"),
+      h("button", { class: "button second", type: "button", onclick: () => choose(chosen + 1) }, "Next word"))),
+    h("section", { class: "section" }, h("h2", {}, "Where the time goes"), parts.sums));
+  parts.scroller.onkeydown = (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (step) { event.preventDefault(); choose(chosen + step); }
+  };
+  page.append(h("div", { class: "inner recorder" }, h("a", { class: "alone", href: "#/how" }, "Back to How it works"),
+    h("h1", {}, "Flight recorder"),
+    h("p", { class: "lead" }, "The newest answer, word by word, on its way through the workers. Time runs from left to right. Choose a block to see its word."),
+    parts.empty, parts.full));
+  drawn = null;
+  draw();
+}
+
+onChange(() => { if (parts?.rows.isConnected) draw(); });
+
+function draw() {
+  const flight = picture.flight;
+  parts.empty.hidden = flight.words.length > 0;
+  parts.full.hidden = !flight.words.length;
+  if (!flight.words.length) return;
+  const fresh = drawn?.flight !== flight;
+  if (fresh) {
+    drawn = { flight, rows: new Map(), words: 0, reads: 0, pauses: 0, seconds: 0, start: flight.words[0].hops[0].began };
+    chosen = null;
+    parts.rows.replaceChildren(h("div", { class: "axis" }));
+    parts.names.replaceChildren(h("div", { class: "axis" }));
+    for (const hop of flight.words[0].hops) row(hop.stage);
+  }
+  for (const word of flight.words.slice(drawn.words)) word.hops.forEach((hop) => visit(word, hop));
+  for (const pause of flight.pauses.slice(drawn.pauses)) lost(pause);
+  for (const read of flight.reads.slice(drawn.reads)) {
+    if (read.began < drawn.start) continue;     // still busy with the answer before this one
+    block(row(read.stage, true), "spare", read.began, read.ms / 1000, `The spare reads ${many(read.tokens, "token")}`);
+  }
+  Object.assign(drawn, { words: flight.words.length, pauses: flight.pauses.length, reads: flight.reads.length });
+  drawAxis();
+  setScale();
+  drawSums();
+  drawMoves();
+  if (fresh) choose(flight.pauses.length ? flight.words.findIndex((word) => word.hops.some((hop) => hop.work === null)) : 0);
+}
+
+/** The row of a worker, or of the spare that reads along with it. Spares come below all workers. */
+function row(stage, spare = false) {
+  const key = (spare ? 100 : 0) + stage;
+  if (!drawn.rows.has(key)) {
+    const before = [...drawn.rows.keys()].filter((each) => each < key).length + 1;      // the axis is the first one
+    const line = h("div", { class: "row" });
+    parts.rows.insertBefore(line, parts.rows.children[before] ?? null);
+    parts.names.insertBefore(h("div", { class: "row" }, spare ? `Spare of ${stage + 1}` : workerName(stage)), parts.names.children[before] ?? null);
+    drawn.rows.set(key, line);
+  }
+  return drawn.rows.get(key);
+}
+
+function block(line, kind, began, long, title, more = {}) {
+  const at = began - drawn.start;
+  drawn.seconds = Math.max(drawn.seconds, at + long);
+  const made = h("i", { class: `block ${kind}`, style: `--at:${at.toFixed(4)};--long:${long.toFixed(4)}`, title, ...more });
+  line.append(made);
+  return made;
+}
+
+function visit(word, hop) {
+  if (hop.work === null) return;        // this worker died. lost() draws what happened then
+  const made = block(row(hop.stage), `way talk${word.talk % 3}`, hop.began, hop.ms / 1000, `${shown(word)} at ${workerName(hop.stage).toLowerCase()}`,
+    { onclick: () => choose(picture.flight.words.indexOf(word), false) });
+  made.append(h("b", { style: `width:${Math.min(100, 100 * hop.work / hop.ms)}%` }));
+  (word.blocks ??= []).push(made);
+}
+
+function lost(pause) {
+  let began = pause.time - pause.seconds.total;
+  for (const [kind, name, key] of PAUSE) {
+    block(row(pause.stage), kind, began, pause.seconds[key], `${name}: ${inMs(1000 * pause.seconds[key])}`);
+    began += pause.seconds[key];
+  }
+}
+
+function drawAxis() {
+  const axis = parts.rows.firstElementChild;
+  for (let second = axis.children.length; second <= drawn.seconds; second++) axis.append(h("span", { style: `--at:${second}` }, `${second} s`));
+  axis.dataset.every = drawn.seconds > 30 ? 10 : drawn.seconds > 10 ? 5 : 1;     // when everything has to fit
+}
+
+function setScale() {
+  const room = parts.scroller.clientWidth - 24;
+  parts.rows.dataset.look = look;
+  parts.rows.style.setProperty("--scale", `${WIDTH[look] ?? room / drawn.seconds}px`);
+  parts.rows.style.setProperty("--seconds", drawn.seconds);
+}
+
+// ---- One word
+
+const inMs = (ms) => `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
+const shown = (word) => (word.text?.trim() ? `“${word.text.trim()}”` : "A token without letters");
+
+function choose(number, scroll = true) {
+  const words = picture.flight.words;
+  for (const each of words[chosen]?.blocks ?? []) each.classList.remove("chosen");
+  chosen = Math.max(0, Math.min(words.length - 1, number));
+  const word = words[chosen], { hops } = word;
+  for (const each of word.blocks ?? []) each.classList.add("chosen");
+  const died = hops.find((hop) => hop.work === null);
+  parts.word.replaceChildren(h("h3", {}, shown(word)), h("p", {},
+    `Word ${word.n}${picture.current.length > 1 ? ` of answer ${word.talk + 1}` : ""}. `,
+    hops.map((hop) => `${workerName(hop.stage)}: ${hop.work === null ? "unplugged here" : inMs(hop.ms)}`).join(", "),
+    died ? `. Getting over it took ${(died.ms / 1000).toFixed(2)} s.` : "."));
+  drawMoves();
+  if (scroll) showChosen();
+}
+
+function drawMoves() {          // also when new words come in
+  const [back, next] = parts.full.querySelectorAll(".pick .button");
+  back.setAttribute("aria-disabled", String(chosen === 0));
+  next.setAttribute("aria-disabled", String(chosen === picture.flight.words.length - 1));
+}
+
+function showChosen() {
+  const word = picture.flight.words[chosen];
+  if (!word) return;
+  const scale = parseFloat(parts.rows.style.getPropertyValue("--scale"));
+  parts.scroller.scrollLeft = (word.hops[0].began - drawn.start) * scale - parts.scroller.clientWidth / 3;
+}
+
+// ---- All words together
+
+function drawSums() {
+  // The first word reads the whole question, and a word with a death in it waits. Neither is usual.
+  const usual = picture.flight.words.filter((word) => word.n > 1 && word.hops.every((hop) => hop.work !== null));
+  if (!usual.length) return parts.sums.replaceChildren(h("p", {}, "This needs a few words more."));
+  const average = (value) => usual.reduce((sum, word) => sum + value(word), 0) / usual.length;
+  const work = average((word) => word.hops.reduce((sum, hop) => sum + hop.work, 0));
+  const visits = average((word) => word.hops.reduce((sum, hop) => sum + hop.ms, 0));
+  const sums = [["work", "Workers computing", work], ["way", "On the way", visits - work]];
+  // With several answers at once, a word also waits in line. That is not the coordinator's work.
+  const rest = average((word) => word.ms) - visits;
+  sums.push(["rest", picture.current.length > 1 ? "Waiting in line" : "Coordinator: picking and saving", Math.max(0, rest)]);
+  parts.sums.replaceChildren(h("p", {}, `The average of ${many(usual.length, "ordinary word")}.`),
+    h("div", { class: "timeline" }, h("div", { class: "bar", "aria-hidden": "true" }, sums.map(([kind, , ms]) => h("i", { class: kind, style: `flex: ${ms} 0 0` }))),
+      h("dl", {}, sums.map(([kind, name, ms]) => h("div", {}, h("dt", {}, h("i", { class: kind }), name), h("dd", {}, inMs(ms)))))));
+}

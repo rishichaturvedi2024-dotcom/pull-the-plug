@@ -307,6 +307,40 @@ svg { display: block; }
 .timeline dt { display: flex; align-items: center; gap: 8px; }
 .timeline dt i { width: 14px; height: 14px; border: 1.5px solid var(--ink); border-radius: 3px; }
 .timeline dd { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.timeline .work { background: var(--button); } .timeline .way { background: var(--paint); } .timeline .rest { background: var(--plate); }
+
+/* The flight recorder. A block lies at --at seconds and is --long seconds wide. */
+.recorder h1 { margin-top: 8px; } .recorder > p { max-width: 62ch; }
+.recorder > p:not(.lead) { margin-top: 20px; }
+.looks { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 20px; }
+.looks label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.looks input { width: 20px; height: 20px; margin: 0; }
+.flight { display: grid; grid-template-columns: auto minmax(0, 1fr); margin-top: 8px; border: 2px solid var(--ink); border-radius: 12px; overflow: hidden; background: var(--plate); }
+.names { border-right: 2px solid var(--ink); font-weight: 600; font-size: 0.9375rem; white-space: nowrap; }
+.names .row { display: flex; align-items: center; padding: 0 14px; }
+.scroller { overflow-x: auto; scrollbar-color: var(--ink-soft) var(--tint); }
+.scroller:focus-visible { outline-offset: -3px; border-radius: 0; }
+.rows { position: relative; width: calc(var(--seconds) * var(--scale) + 24px); min-width: 100%; }
+.flight .row { position: relative; height: 46px; border-top: 1px solid var(--line); }
+.flight .axis { position: relative; height: 30px; background: var(--tint); }
+.axis span { position: absolute; left: calc(var(--at) * var(--scale)); padding: 4px 0 0 6px; height: 30px; border-left: 1px solid var(--ink-soft); color: var(--ink-soft); font-size: 0.8125rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+[data-look="all"] .axis[data-every="5"] span:not(:nth-child(5n+1)), [data-look="all"] .axis[data-every="10"] span:not(:nth-child(10n+1)) { display: none; }
+.block { position: absolute; top: 9px; height: 27px; left: calc(var(--at) * var(--scale)); width: max(1px, calc(var(--long) * var(--scale))); background: var(--paint); }
+.block b { display: block; height: 100%; background: var(--button); }
+.block.way { cursor: pointer; }
+.block.talk1 b { background: #4b8f76; } .block.talk2 b { background: #6f7f3a; }
+.block.spare { background: var(--spare); top: 15px; height: 15px; }
+.block.t1, .block.t2, .block.t3 { top: 3px; height: 39px; min-width: 2px; z-index: 1; }
+.block.t1 { background: var(--ink); } .block.t2 { background: var(--brass); } .block.t3 { background: var(--spare); }
+.block.chosen { outline: 3px solid var(--ink); z-index: 2; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 12px; color: var(--ink-soft); font-size: 0.9375rem; }
+.legend li { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { width: 14px; height: 14px; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--paint); }
+.legend .work { background: var(--button); } .legend .spare, .legend .t3 { background: var(--spare); }
+.legend .t1 { background: var(--ink); } .legend .t2 { background: var(--brass); }
+.pick { display: grid; grid-template-columns: 1fr auto; gap: 12px 24px; align-items: center; margin-top: 20px; }
+.pick p { max-width: 58ch; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.pick .moves { display: flex; gap: 8px; }
 .methods { margin-top: 18px; border-top: 1px solid var(--line); }
 .methods label { display: grid; grid-template-columns: 22px 1fr auto; gap: 2px 12px; padding: 14px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .methods label:hover { background: var(--tint); }
@@ -427,6 +461,7 @@ th { font-weight: 600; }
   .chats .name b { white-space: normal; }
   .chart svg { max-width: 460px; }      /* its narrow drawing would become huge in a zoomed window */
   .timeline dl { grid-template-columns: 1fr; }
+  .pick { grid-template-columns: 1fr; } .names .row { padding: 0 8px; } .names { font-size: 0.8125rem; }
   .pull { grid-template-columns: 18px 1fr; } .pull p { grid-column: 2; }
   .film { overflow-x: auto; } .film svg.scene { min-width: 560px; } .film .caption { position: sticky; left: 0; }
 }

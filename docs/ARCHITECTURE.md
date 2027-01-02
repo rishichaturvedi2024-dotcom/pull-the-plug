@@ -235,12 +235,15 @@ class Diary:                                  # a context manager; safe to use f
 | `ready` | `stages: [{stage, layers, address}]`, `spares: [address]`, `method`, `protect` |
 | `warm` | `stage`, `address`: this spare has the layers of this stage now, and gets ready |
 | `question` | `text`, `tokens` |
-| `token` | `n`, `id`, `text` (null when `generate` is used directly), `ms` |
+| `token` | `n`, `id`, `text` (null when `generate` is used directly), `ms`, `hops` |
+| `followed` | `stage`, `talk`, `tokens`, `until`, `began`, `ms`: a spare has read so many tokens of the log, up to this position |
 | `beat` | `stage`, `ms` |
 | `dead` | `stage`, `address`, `reason` (`closed`, `silent`, `lost` or `stuck`) |
 | `recovered` | `stage`, `address`, `method`, `run`, `replayed` (tokens), `seconds: {notice, find, replay, total}` |
 | `done` | `tokens`, `seconds` |
 | `error` | `text` |
+
+`hops` are the visits of this token to the stages: `{stage, began, ms, work}`. `ms` is the time from sending to the answer, and `work` is how long the worker says it was computing, so the rest was spent on the way. If the worker died, `work` is null and `ms` holds the whole recovery. The flight recorder in the app draws them.
 
 `dead` is sent as soon as the heartbeat notices, even if that stage isn't needed yet. `pauses` keeps the `recovered` events. `notice` is the time from the last useful progress to the moment the death was noticed.
 

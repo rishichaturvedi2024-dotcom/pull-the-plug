@@ -23,7 +23,7 @@ from web.server import make_app  # noqa: E402
 PATIENCE = 20_000       # milliseconds. The disk of a busy computer can stand still for 5 seconds
 expect.set_options(timeout=PATIENCE)
 SLEEP = "In a few sentences, why do we need sleep?"
-PAGES = ("chat", "use", "use/summarise", "use/translate", "use/notes", "use/rewrite", "use/three",
+PAGES = ("chat", "use", "use/summarise", "use/translate", "use/notes", "use/rewrite", "use/three", "recorder",
          "how", "results", "history")
 
 
@@ -568,6 +568,38 @@ def test_how_it_works(app, open_page):
     page.get_by_label("Replay").check()
     wait_until(lambda: app.demo.method == "replay" and app.demo.doing is None)
     expect(page.locator("#method-now")).to_contain_text("Method: Replay")
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_the_flight_recorder(app, open_page, width):
+    page = open_page(app, "how", width=width, height=844)
+    page.get_by_role("link", name="Open the flight recorder").click()
+    expect(page.get_by_text("There is no answer to look at yet")).to_be_visible()
+    app.demo.writer.slowness = 0.1      # so that there is something to scroll
+    app.demo.ask([SLEEP])
+    app.write(5)
+    expect(page.locator(".block.way")).to_have_count(5 * 3)
+    unplug(page)
+    app.write(3)
+    expect(page.locator(".block.way")).to_have_count(8 * 3)     # every word went through three workers
+    expect(page.locator(".names .row")).to_have_text(["Worker 1", "Worker 2", "Worker 3", "Spare of 2"])
+    for kind in ("t1", "t2", "t3"):
+        expect(page.locator(f".block.{kind}")).to_have_count(1)
+    first = page.locator(".one-word h3")
+    expect(first).to_have_text("“Sleep”")
+    page.get_by_role("button", name="Next word").click()
+    expect(first).to_have_text("“is”")
+    page.locator(".scroller").press("ArrowLeft")
+    expect(first).to_have_text("“Sleep”")
+    for _ in range(5):
+        page.get_by_role("button", name="Next word").click()
+    expect(page.locator(".one-word p")).to_contain_text("Worker 2: unplugged here")
+    page.get_by_label("Whole answer").check()
+    assert page.locator(".scroller").evaluate("(e) => e.scrollWidth - e.clientWidth") <= 1
+    page.get_by_label("Single words").check()
+    assert page.locator(".scroller").evaluate("(e) => e.scrollWidth > e.clientWidth")
+    expect(page.locator(".sums dd")).to_have_text(["27 ms", "6.0 ms", "7.0 ms"])
+    app.finish()
 
 
 def test_every_spare_says_whom_it_follows(tmp_path, chrome):

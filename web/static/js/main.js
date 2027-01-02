@@ -7,15 +7,17 @@ import { startWall } from "./wall.js";
 import { leaveChat, showChat } from "./chat.js";
 import { showUse, showUses } from "./use.js";
 import { showHow } from "./how.js";
+import { showRecorder } from "./recorder.js";
 import { showResults } from "./results.js";
 import { showHistory } from "./history.js";
 
 const byId = (id) => document.getElementById(id);
 const PAGES = [["chat", "Chat"], ["use", "Use cases"], ["how", "How it works"], ["results", "Results"], ["history", "History"]];
+const HIDDEN = [["recorder", "Flight recorder", "how"]];     // not in the menu. "How it works" leads to it
 
 const where = () => {
   const [name = "chat", detail] = location.hash.replace(/^#\/?/, "").split("/");
-  return { name: PAGES.some(([page]) => page === name) ? name : "chat", detail };
+  return { name: [...PAGES, ...HIDDEN].some(([page]) => page === name) ? name : "chat", detail };
 };
 
 let openChat = null;    // the chat that was open last, so that "Chat" leads back to it
@@ -29,11 +31,12 @@ function show() {
   leaveChat();
   if (name !== "chat") {
     byId("composer-place").replaceChildren();
-    document.title = `${PAGES.find(([each]) => each === name)[1]} | Pull the Plug`;
+    document.title = `${[...PAGES, ...HIDDEN].find(([each]) => each === name)[1]} | Pull the Plug`;
   }
   if (name === "chat") showChat(page, Number(detail) || null);
   if (name === "use") (detail ? showUse : showUses)(page, detail);
   if (name === "how") showHow(page);
+  if (name === "recorder") showRecorder(page);
   if (name === "results") showResults(page);
   if (name === "history") showHistory(page);
   document.querySelector(".app").classList.toggle("in-chat", name === "chat");
@@ -42,7 +45,8 @@ function show() {
 }
 
 function drawMenu() {
-  const { name, detail } = where();
+  const { name: page, detail } = where();
+  const name = HIDDEN.find(([each]) => each === page)?.[2] ?? page;
   byId("menu").replaceChildren(...PAGES.map(([page, title]) =>
     h("a", { href: page === "chat" && name !== "chat" && openChat ? `#/chat/${openChat}` : `#/${page}`, "aria-label": title, "aria-current": page === name && "page" }, icon(page), h("span", {}, title))));
   for (const link of byId("recent").querySelectorAll("a")) {

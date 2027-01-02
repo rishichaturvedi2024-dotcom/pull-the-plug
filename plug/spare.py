@@ -13,6 +13,7 @@ spare. `follow` sends only what is in the log anyway, and only once.
 
 import queue
 import threading
+import time
 
 from plug.wire import Closed
 
@@ -158,8 +159,11 @@ class WarmSpare:
             grid = log.since(self.stage, seen)[:, :until - seen]
             # If the log is shorter, this is an old job and a new question has begun.
             if grid.shape[1] == until - seen:
+                clock, began = time.time(), time.perf_counter()
                 self.link.read(self.team.run_number, seen, grid, log.talk, want_output=False)
                 self.seen[log.talk] = until
+                self.team.emit("followed", stage=self.stage, talk=log.talk, tokens=until - seen, until=until,
+                               began=clock, ms=round(1000 * (time.perf_counter() - began), 2))
 
     def _forget(self, talk):
         if talk in self.seen:

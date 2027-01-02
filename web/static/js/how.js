@@ -43,7 +43,8 @@ export function showHow(page) {
   page.append(h("div", { class: "inner" },
     h("h1", {}, "How it survives a pulled plug"),
     h("p", { class: "lead" }, "Six steps. Click through them, or use the arrow keys."), film,
-    h("section", { class: "section" }, h("h2", {}, "Your last pull"), last),
+    h("section", { class: "section" }, h("h2", {}, "Your last pull"), last,
+      h("p", {}, h("a", { class: "alone", href: "#/recorder" }, "Open the flight recorder"))),
     h("section", { class: "section" }, h("h2", {}, "Choose the method"),
       h("p", {}, "All of them end with the same words. They differ in how long you wait, and in what being prepared costs. " +
         "The times are measured pauses, 300 tokens into an answer."), methods, notice)));

@@ -65,6 +65,7 @@ class Coordinator(Team):
         self.emit("question", text=entry["question"], tokens=len(entry["ids"]), known=known)
         try:
             self._begin(entry, known)
+            self.log.take_hops()  # if the last answer broke off, some are left
             unread = wanted[known:]
             while not self.is_complete(entry, tokens):
                 token_began = time.perf_counter()
@@ -76,7 +77,7 @@ class Coordinator(Team):
                 text = speller.add(token, self.is_complete(entry, tokens)) if speller else None
                 self.save(entry, token, text)
                 ms = 1000 * (time.perf_counter() - token_began)
-                self.emit("token", n=len(tokens), id=token, text=text, ms=ms)
+                self.emit("token", n=len(tokens), id=token, text=text, ms=ms, hops=self.log.take_hops())
                 yield token, text
                 unread = [token]  # everything before it is already in the workers' memory
         except GeneratorExit:
@@ -122,17 +123,22 @@ class Coordinator(Team):
         new = grid.shape[1]
         stage = 0
         while stage < len(self.links):
-            began = time.perf_counter()
+            clock, began = time.time(), time.perf_counter()
             position = self.log.length(stage)
             # First the log, then the network. If the worker dies while
             # reading this, the log already holds what its replacement needs.
             self.log.add(stage, grid)
             try:
                 want_memory = self.recovery.wants_memory(stage)
-                grid, memory = self.links[stage].read(self.run_number, position, grid, want_memory=want_memory)
-                self.recovery.feed_spare(stage, self.log, new, time.perf_counter() - began, memory)
+                link = self.links[stage]
+                grid, memory = link.read(self.run_number, position, grid, want_memory=want_memory)
+                seconds = time.perf_counter() - began
+                self.log.hop(stage, clock, seconds, link.worked)
+                self.recovery.feed_spare(stage, self.log, new, seconds, memory)
             except Closed:
                 # After a restart we continue at the end: all stages have read again.
+                died = stage
                 stage, grid = self.recovery.recover(stage, self.log, new, began)
+                self.log.hop(died, clock, time.perf_counter() - began)
             stage += 1
         return grid

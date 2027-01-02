@@ -17,6 +17,7 @@ export const picture = {
   current: [],          // the numbers of the turns that are being written, or were last
   turns: new Map(),     // every turn that we saw being written, by its number, see makeTurn()
   lastWord: 0,          // when the newest word came
+  flight: { words: [], pauses: [], reads: [] },         // the newest answer in detail, for recorder.js
   losses: [], pauses: [],       // the plugs pulled and the recoveries during this answer
   check: null,          // { turn, tokens, of } while an answer is written once more
   problem: "",
@@ -125,7 +126,7 @@ const changes = {
   asked(event) {                // "saved" holds the words that were written before a crash
     Object.assign(picture, {
       phase: picture.phase === "loading" ? "loading" : "reading", free: false, current: event.turns,
-      lastWord: event.time, losses: [], pauses: [], problem: "",
+      lastWord: event.time, losses: [], pauses: [], problem: "", flight: { words: [], pauses: [], reads: [] },
     });
     event.turns.forEach((number, i) => picture.turns.set(number, makeTurn({
       number, chat: event.chats[i], question: event.questions[i],
@@ -143,6 +144,7 @@ const changes = {
     turn.words += event.text ?? "";
     turn.tokens = event.n;
     picture.lastWord = event.time;
+    if (event.hops?.length) picture.flight.words.push({ n: event.n, text: event.text, ms: event.ms, hops: event.hops, talk: event.talk ?? 0 });
     // A word that was already on its way can still arrive after a death.
     if (!someoneIsMissing()) picture.phase = "writing";
   },
@@ -172,7 +174,11 @@ const changes = {
   warm(event) {                 // a spare has the layers of this stage now, and begins to read along
     picture.follows.set(String(event.address), event.stage);
   },
+  followed(event) {             // a spare has read a part of the log
+    if (!picture.check) picture.flight.reads.push(event);
+  },
   recovered(event) {
+    if (!picture.check) picture.flight.pauses.push(event);
     picture.follows.delete(String(event.address));
     const before = picture.sockets.filter((each) => each.stage === event.stage);
     for (const each of before) each.state = "dead";

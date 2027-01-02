@@ -19,6 +19,7 @@ class Log:
         self.talk = talk
         self.diary_number = None      # its number in the diary, if there is one
         self.seconds_per_token = None  # how fast a protected stage read the question, for `auto`
+        self.hops = []                # the visits of the newest token, see hop()
         self.clear()
 
     def clear(self):
@@ -46,6 +47,17 @@ class Log:
                 pieces.append(grid[:, max(0, position - start):])
             start = end
         return torch.cat(pieces, dim=1) if pieces else torch.zeros(1, 0, 0)
+
+    def hop(self, stage, began, seconds, work=None):
+        """Note one visit to a worker: when it began, how long it took, and how long the worker
+        says it was computing. The rest was spent on the way. After a death, `work` is None."""
+        self.hops.append({"stage": stage, "began": began, "ms": round(1000 * seconds, 2),
+                          "work": None if work is None else round(1000 * work, 2)})
+
+    def take_hops(self):
+        """All visits since the last time we asked."""
+        hops, self.hops = self.hops, []
+        return hops
 
     def bytes(self):
         """How much room all grids take: 4 bytes for each number."""

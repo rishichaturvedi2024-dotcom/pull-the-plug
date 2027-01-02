@@ -229,7 +229,8 @@ class Demo:
     def asked(self, entries, **details):
         before, self.turns = self.turns, [entry["number"] for entry in entries]
         # Words that are older than the last answer are in the diary. Here they only fill the memory.
-        self.take_out(lambda event: event["type"] == "token" and event["turn"] not in before + self.turns)
+        self.take_out(lambda event: event["type"] == "followed" or (
+            event["type"] == "token" and event["turn"] not in before + self.turns))
         saved = [self.diary.turn(number) for number in self.turns]
         self.happened({"type": "asked", "questions": [entry["question"] for entry in entries],
                        "turns": self.turns, "chats": [turn["chat"] for turn in saved],

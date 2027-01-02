@@ -80,7 +80,7 @@ def test_events(make_line, answers):
     line = make_line()
     line.generate_many(QUESTIONS, MAX_NEW)
     for talk, answer in enumerate(answers):
-        mine = [event for event in line.events if event.get("talk") == talk]
+        mine = [event for event in line.events if event.get("talk") == talk and event["type"] != "followed"]
         assert [event["type"] for event in mine] == ["question"] + ["token"] * MAX_NEW + ["done"]
         assert [event["id"] for event in mine[1:-1]] == answer
         assert mine[-1]["tokens"] == MAX_NEW
