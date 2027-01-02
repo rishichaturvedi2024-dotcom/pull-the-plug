@@ -1,6 +1,6 @@
 """Find a spare worker, and keep one of them warm.
 
-A warm spare already holds the layers of one stage, the protected one, and
+A warm spare already holds the layers of one stage, the one it protects, and
 nearly all of its memory. When that stage dies, the spare only has to read the
 last few tokens. There are two ways to keep its memory up to date:
 
@@ -118,6 +118,7 @@ class WarmSpare:
         except Closed:
             self.useless = tried
             return
+        self.team.emit("warm", stage=self.stage, address=self.link.address)
         try:
             if self.link.run_number >= self.team.run_number:
                 self.team.next_run(self.link.run_number)  # or it would refuse our messages as old

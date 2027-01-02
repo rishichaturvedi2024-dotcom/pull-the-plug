@@ -154,7 +154,8 @@ class Demo:
         else:
             from plug.coordinator import Coordinator as Writer
         self.writer = Writer(
-            self.options.model, workers, spares, self.method, on_event=self.happened,
+            self.options.model, workers, spares, self.method, protect=middle_first(len(workers)),
+            on_event=self.happened,
             start_local=self.cluster.start_worker if self.cluster else None, diary=self.diary)
 
     def close(self):
@@ -446,6 +447,11 @@ def name_of_model(folder):
         width = json.loads((Path(folder) / "config.json").read_text(encoding="utf-8")).get("hidden_size")
         return f"Qwen2.5 {sizes.get(width, '')}".strip()
     return "Qwen2.5"
+
+
+def middle_first(workers):
+    """Who gets a spare that reads along, if there are not enough for everybody: 1, 0, 2."""
+    return sorted(range(workers), key=lambda stage: abs(stage - workers // 2))
 
 
 def one_by_one(pieces):

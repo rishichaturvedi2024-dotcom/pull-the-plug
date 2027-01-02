@@ -18,7 +18,7 @@ class Log:
         self.stages = stages
         self.talk = talk
         self.diary_number = None      # its number in the diary, if there is one
-        self.seconds_per_token = None  # how fast the protected stage read the question, for `auto`
+        self.seconds_per_token = None  # how fast a protected stage read the question, for `auto`
         self.clear()
 
     def clear(self):

@@ -104,7 +104,10 @@ class FakeCoordinator:
         demo.cluster.on_kill = self.notice
         stages = [{"stage": i, "layers": [i * 8, i * 8 + 7], "address": address}
                   for i, address in enumerate(self.workers)]
-        self.tell("ready", stages=stages, spares=self.spares, method=method, protect=1)
+        self.tell("ready", stages=stages, spares=list(self.spares), method=method, protect=[1, 0, 2])
+        for stage, address in zip([1, 0, 2], self.spares):
+            self.tell("warm", stage=stage, address=address)
+        self.hops = []      # the visits of this word to the workers
 
     def tell(self, kind, **rest):
         self.on_event({"type": kind, "time": time.time(), **rest})
@@ -117,6 +120,7 @@ class FakeCoordinator:
 
     def recover(self, entry):
         stage = self.lost[0]
+        self.hops.append({"stage": stage, "began": time.time() - 1.42, "ms": 1420, "work": None})
         time.sleep(self.slowness * 8)
         self.spares.append(self.workers[stage])     # it may come back one day
         fresh = [address for address in self.spares if address in self.alive]
@@ -162,7 +166,11 @@ class FakeCoordinator:
         while self.lost:
             self.recover(entry)
         self.diary.write(entry["number"], n, text)
-        self.tell("token", n=n, id=n, text=text, ms=self.slowness * 1000, **talk)
+        self.hops += [{"stage": stage, "began": time.time() + 0.012 * stage, "ms": 11, "work": 9} for stage in range(3)]
+        self.tell("token", n=n, id=n, text=text, ms=40, hops=self.hops, **talk)
+        self.hops = []
+        if n % 4 == 0 and self.spares:
+            self.tell("followed", stage=1, talk=0, tokens=4, began=time.time(), ms=20)
 
     def finish(self, entry, tokens, stopped=False, **talk):
         self.diary.finish(entry["number"], stopped)
@@ -266,17 +274,20 @@ def ask(browser, demo, question="Why?"):
                            for each in demo.log))
 
 
+BY_THE_WAY = ("warm", "followed")       # a spare reads along in the background, at any moment
+
+
 def read(line, count):
-    """Read exactly this many events. One message may hold several."""
+    """Read exactly this many events, without what the spares do. One message may hold several."""
     events = []
     while len(events) < count:
-        events += line.receive_json()["events"]
+        events += [each for each in line.receive_json()["events"] if each["type"] not in BY_THE_WAY]
     assert len(events) == count
     return events
 
 
 def types(events):
-    return [each["type"] for each in events]
+    return [each["type"] for each in events if each["type"] not in BY_THE_WAY]
 
 
 def tokens(events):
@@ -883,7 +894,8 @@ def test_a_deleted_chat_is_never_sent_again(browser, demo, which):
             say(browser, demo, "Why?")
     kept = [number for number in demo.turns if number != gone]
     with browser.websocket_connect(LIVE) as connected:
-        read(connected, sum(each["type"] != "token" or each["turn"] in demo.turns for each in demo.log))
+        read(connected, sum(each["type"] != "token" or each["turn"] in demo.turns for each in demo.log
+                            if each is not GONE and each["type"] not in BY_THE_WAY))
         assert browser.delete(f"/chats/{gone}").status_code == 200
         news, = read(connected, 1)                  # once, and nothing before it is sent again
         assert (news["type"], news["turns"]) == ("deleted", [gone])

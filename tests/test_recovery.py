@@ -130,7 +130,7 @@ def test_one_death(make_team, crew, reference, method, how, reason, token):
     patience = 1.0 if how == "freeze" else 5.0
     team = make_team(method=method, patience=patience)
     if method in ("spare", "follow"):
-        wait_until(lambda: team.recovery.warm.link)
+        wait_until(lambda: team.recovery.warm[1].link)
         before_sending(team, 0, token, lambda: wait_until(lambda: team.spare_behind() < 16))
     victim, run_before = team.links[1].address, team.run_number
     before_sending(team, 1, token, lambda: getattr(crew, how)(victim))
@@ -243,7 +243,7 @@ def test_a_spare_that_cannot_keep_up(make_team, crew, reference, monkeypatch):
     """`follow` sends batches of 16, but a slow spare can be further behind than that. The words stay right."""
     monkeypatch.setattr("plug.spare.LONGEST_QUEUE", 5)
     team = make_team(method="follow")
-    warm, release = team.recovery.warm, threading.Event()
+    warm, release = team.recovery.warm[1], threading.Event()
     wait_until(lambda: warm.link)
 
     def let_go():
@@ -312,11 +312,41 @@ def test_giving_up_is_a_clear_error(make_team, crew, reference):
 # The warm spare
 
 
+@pytest.mark.parametrize("method", ["spare", "follow"])
+def test_two_workers_with_a_spare_each(make_team, crew, reference, method):
+    team = make_team(method=method, protect=[0, 2])
+    wait_until(lambda: len(of_type(team, "warm")) == 2)
+    spares = {event["stage"]: event["address"] for event in of_type(team, "warm")}
+    assert set(spares) == {0, 2}
+    for stage, token in ((2, 30), (0, 45)):
+        before_sending(team, 0, token - 1, lambda stage=stage: wait_until(
+            lambda: team.log.length(stage) - team.recovery.warm[stage].seen.get(0, 0) < 16))
+        before_sending(team, stage, token, lambda stage=stage: crew.kill(team.links[stage].address))
+    check(team, reference)
+    assert [(pause["stage"], pause["method"], pause["address"]) for pause in team.pauses] == [
+        (2, method, spares[2]), (0, method, spares[0])]
+    assert all(pause["replayed"] <= 17 for pause in team.pauses), "they knew nearly everything already"
+
+
+def test_the_first_stage_in_the_list_gets_the_only_spare(make_team, crew, reference):
+    """Worker 0 has none for itself. So the spare of worker 1 has to help, and reads everything."""
+    team = make_team(method="follow", protect=[1, 0, 2], spares=1)
+    before_sending(team, 0, 30, lambda: crew.kill(team.links[0].address))
+    check(team, reference)
+    assert [event["stage"] for event in of_type(team, "warm")] == [1]
+    assert [(pause["stage"], pause["method"]) for pause in team.pauses] == [(0, "replay")]
+
+
+def test_a_stage_that_does_not_exist_cannot_be_protected(make_team):
+    with pytest.raises(ValueError, match="no stage 3"):
+        make_team(method="follow", protect=[1, 3])
+
+
 def test_a_dead_warm_spare_is_not_missed(make_team, crew, reference):
     """First the spare dies, and nobody should notice. Then the stage it protected dies as well."""
     team = make_team(method="spare", spares=1, start_local=lambda first, last: crew.living()[-1])
-    wait_until(lambda: team.recovery.warm.link)
-    before_sending(team, 0, 20, lambda: crew.kill(team.recovery.warm.link.address))
+    wait_until(lambda: team.recovery.warm[1].link)
+    before_sending(team, 0, 20, lambda: crew.kill(team.recovery.warm[1].link.address))
     before_sending(team, 1, 40, lambda: crew.kill(team.links[1].address))
     check(team, reference)
     assert [event["method"] for event in team.pauses] == ["replay"]
@@ -324,8 +354,8 @@ def test_a_dead_warm_spare_is_not_missed(make_team, crew, reference):
 
 def test_a_frozen_warm_spare_does_not_slow_us_down(make_team, crew, reference):
     team = make_team(method="spare", spares=1, patience=10.0)
-    wait_until(lambda: team.recovery.warm.link)
-    before_sending(team, 0, 10, lambda: crew.freeze(team.recovery.warm.link.address))
+    wait_until(lambda: team.recovery.warm[1].link)
+    before_sending(team, 0, 10, lambda: crew.freeze(team.recovery.warm[1].link.address))
     check(team, reference)
     assert max(event["ms"] for event in of_type(team, "token")) < 5000  # noticing takes 10000
     assert team.pauses == []
@@ -354,7 +384,7 @@ def test_a_new_warm_spare_catches_up(make_team, crew, reference):
     before_sending(team, 1, 10, lambda: crew.kill(first))
 
     def add_a_spare_like_the_dashboard():
-        wait_until(lambda: not team.recovery.warm.working())  # it knocked on the dead one's door first
+        wait_until(lambda: not team.recovery.warm[1].working())  # it knocked on the dead one's door first
         team.spares.append(second)
 
     before_sending(team, 1, 15, add_a_spare_like_the_dashboard)

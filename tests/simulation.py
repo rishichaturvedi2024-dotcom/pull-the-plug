@@ -150,6 +150,7 @@ class World:
 
     def __init__(self, monkeypatch):
         world = self
+        self.protect, self.spares = 1, 1     # a test may change these before a chat
 
         class SpareInTurn(WarmSpare):
             """The real warm spare in its real thread. But while it works, everybody else waits."""
@@ -220,12 +221,12 @@ class World:
         self.recoveries = 0
         self.endless = None    # somebody waited for an answer that can't come
         first_workers = [self.start_worker(*layers) for layers in LAYERS]
-        spare = self.start_worker()
+        spares = [self.start_worker() for _ in range(self.spares)]
         answers = [[] for _ in QUESTIONS]
         try:
             while True:
                 try:
-                    self._one_coordinator(method, first_workers, spare, answers)
+                    self._one_coordinator(method, first_workers, spares, answers)
                     return answers
                 except CoordinatorDied:
                     self.coordinator_is_dead = False  # somebody starts it again
@@ -234,10 +235,10 @@ class World:
                 warm.jobs.put((None,))
                 warm.thread.join()
 
-    def _one_coordinator(self, method, workers, spare, answers):
+    def _one_coordinator(self, method, workers, spares, answers):
         """Write what is still missing. `answers` plays the diary: what is in there is safe."""
-        team = Coordinator("toy", workers, [spare], method=method, batch=2, longest_pause=0,
-                           patience=0, start_local=self.start_worker, on_event=self._listen)
+        team = Coordinator("toy", workers, spares, method=method, protect=self.protect, batch=2,
+                           longest_pause=0, patience=0, start_local=self.start_worker, on_event=self._listen)
         ids = []
         for (question, length, new_chat), answer in zip(QUESTIONS, answers):
             ids = question if new_chat else ids + question

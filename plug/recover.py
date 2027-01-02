@@ -8,6 +8,8 @@ k needs the log from token k on.
     spare, follow    a warm spare already holds nearly all tokens, so k is almost at the end
                      (spare.py keeps it warm)
     auto             like replay while the conversation is short, and like follow after that
+
+One warm spare protects one stage. With enough spares, every stage can have its own.
 """
 
 import time
@@ -15,6 +17,7 @@ import time
 from plug.spare import WarmSpare, find_worker, hire
 from plug.wire import Closed
 
+WITH_A_WARM_SPARE = ("spare", "follow", "auto")
 TRIES = 5  # how often we look for a replacement before we give up
 
 
@@ -32,42 +35,53 @@ class Recovery:
         self.start_local = start_local
         self.batch = batch
         self.longest_pause = longest_pause
-        self.warm = None
+        self.warm = {}  # stage -> its WarmSpare, which may have stopped working
 
     def fill(self, stage):
         """Find a worker for a stage that has none when we start."""
         self._replace(stage, {"stages": set()})
 
     def arm(self):
-        """Pick a warm spare, unless the method needs none or we have one that works."""
+        """Give each protected stage a warm spare, as far as there are any. The first ones go first."""
+        if self.method not in WITH_A_WARM_SPARE:
+            return
         with self.team.lock:
-            if self.method in ("spare", "follow", "auto") and not (self.warm and self.warm.working()):
-                self.warm = WarmSpare(self.team, self.protect, self.batch)
+            for stage in self.protect:
+                busy = sum(warm.working() for warm in self.warm.values())
+                if not self.is_warm(stage) and busy < len(set(self.team.spares)):
+                    self.warm[stage] = WarmSpare(self.team, stage, self.batch)
 
-    def forget(self, talk):
-        """This conversation is over, so the warm spare can drop its memory."""
-        if self.warm:
-            self.warm.forget(talk)
+    def is_warm(self, stage):
+        return stage in self.warm and self.warm[stage].working()
+
+    def forget(self, talk, stage=None):
+        """This conversation is over, so the warm spare of this stage (or all) can drop its memory."""
+        for protected, warm in list(self.warm.items()):
+            if stage in (None, protected):
+                warm.forget(talk)
         self.arm()  # a dead worker may have come back in the meantime
 
     def wants_memory(self, stage):
         """Should this stage send us its new memory, for the warm spare?"""
-        return self.method == "spare" and stage == self.protect and self.warm.working()
+        return self.method == "spare" and self.is_warm(stage)
 
     def feed_spare(self, stage, log, new, seconds, memory=None):
         """Call this after a stage has read `new` tokens in so many seconds. It never waits."""
-        if not self.warm or stage != self.protect:
+        if self.method not in WITH_A_WARM_SPARE or stage not in self.protect:
             return
-        if not self.warm.working() and set(self.team.spares) - self.warm.useless:
+        tried = self.warm[stage].useless if stage in self.warm else set()
+        if not self.is_warm(stage) and set(self.team.spares) - tried:
             self.arm()  # there is a spare that we haven't tried
         until = log.length(stage)
         if until == new:  # this was the question, read in one go. A replay reads just like that.
             log.seconds_per_token = seconds / new
+        if stage not in self.warm:
+            return  # there are fewer spares than stages
         if self.method == "spare":
             if memory is not None:
-                self.warm.store(log, until - memory.shape[3], memory)
+                self.warm[stage].store(log, until - memory.shape[3], memory)
         elif self.method == "follow" or self._replay_is_slow(log, until):
-            self.warm.follow(log, until)
+            self.warm[stage].follow(log, until)
 
     def _replay_is_slow(self, log, tokens):
         """For `auto`: is it time to start following? Until then, being prepared costs nothing."""
@@ -102,8 +116,8 @@ class Recovery:
         raise CannotRecover(f"no replacement for stage {stage}, after up to {TRIES} tries: {trouble}")
 
     def close(self):
-        if self.warm:
-            link, _ = self.warm.take()
+        for warm in list(self.warm.values()):
+            link, _ = warm.take()
             if link:
                 link.close()
 
@@ -159,19 +173,21 @@ class Recovery:
 
     def _find(self, stage):
         """The best replacement we can get, what it has seen, and the method this makes possible."""
-        if self.warm and stage == self.protect:
-            link, seen = self.warm.take()
+        if stage in self.warm:
+            link, seen = self.warm[stage].take()
             if link:
                 return link, seen, self.method
         cold = "restart" if self.method == "restart" else "replay"
-        if self.warm and stage != self.protect:
+        others = [warm for protected, warm in list(self.warm.items()) if protected != stage]
+        if others:
             try:
                 return find_worker(self.team, stage, doubtful=False), {}, cold
             except Closed:
                 pass
-            # Nobody else is left, so the warm spare has to change jobs. Workers that failed
+        for warm in others:
+            # Nobody else is left, so a warm spare has to change jobs. Workers that failed
             # may be back, but asking a dead one takes half a second on Windows. This one lives.
-            link, _ = self.warm.take()
+            link, _ = warm.take()
             if link:
                 link.close()
                 self.team.release(link.address)

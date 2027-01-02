@@ -245,7 +245,7 @@ def test_an_answer_that_broke_off_can_be_finished(app, page):
 def test_a_new_spare_never_takes_the_place_of_a_worker(app, page):
     """After "ready" no socket is empty."""
     sockets = [{"stage": n, "layers": [n, n], "address": ["x", n]} for n in range(3)]
-    app.demo.happened({"type": "ready", "stages": sockets, "spares": [], "method": "follow", "protect": 1})
+    app.demo.happened({"type": "ready", "stages": sockets, "spares": [], "method": "follow", "protect": [1]})
     expect(page.locator(".socket")).to_have_count(3)
     app.demo.happened({"type": "spare", "address": ["x", 9]})
     expect(page.locator(".socket")).to_have_count(4)
@@ -568,6 +568,17 @@ def test_how_it_works(app, open_page):
     page.get_by_label("Replay").check()
     wait_until(lambda: app.demo.method == "replay" and app.demo.doing is None)
     expect(page.locator("#method-now")).to_contain_text("Method: Replay")
+
+
+def test_every_spare_says_whom_it_follows(tmp_path, chrome):
+    app = App(str(tmp_path / "diary.db"))
+    app.demo = PretendDemo("--diary", str(tmp_path / "three.db"), "--spares", "3")
+    app.start()
+    page = chrome.new_page()
+    page.goto(app.home)
+    expect(page.locator(".from-spare .who > span")).to_have_text(["follows worker 2", "follows worker 1", "follows worker 3"])
+    page.close()
+    app.stop()
 
 
 def test_the_notes_of_a_dead_worker_are_gone(app, open_page):

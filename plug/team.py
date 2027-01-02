@@ -14,7 +14,7 @@ from transformers import AutoTokenizer
 
 from plug.heartbeat import Link, WrongModel
 from plug.loader import fingerprint, load_config, load_ends, load_stop_tokens
-from plug.recover import Recovery
+from plug.recover import WITH_A_WARM_SPARE, Recovery
 from plug.wire import Closed
 
 
@@ -25,8 +25,10 @@ class Team:
                  every, patience, on_event, start_local, batch, longest_pause, diary):
         if method not in self.METHODS:
             raise ValueError(f"method must be one of {self.METHODS}")
-        if method in ("spare", "follow", "auto") and not 0 <= protect < len(workers):
-            raise ValueError(f"there is no stage {protect} to protect")
+        protect = [protect] if isinstance(protect, int) else list(protect)
+        for stage in protect if method in WITH_A_WARM_SPARE else ():
+            if not 0 <= stage < len(workers):
+                raise ValueError(f"there is no stage {stage} to protect")
         self.model_path = model_path
         self.every, self.patience = every, patience
         self.on_event = on_event
@@ -88,11 +90,12 @@ class Team:
                 for purpose in ("stages", "spare")}
 
     def spare_behind(self):
-        """How many logged tokens the warm spare still has to read. None if there is no working spare."""
-        warm = self.recovery.warm
-        if not warm or not warm.working():
+        """How many logged tokens the slowest warm spare still has to read. None if one is missing."""
+        recovery = self.recovery
+        if recovery.method not in WITH_A_WARM_SPARE or not all(map(recovery.is_warm, recovery.protect)):
             return None
-        return sum(log.length(warm.stage) - warm.seen.get(log.talk, 0) for log in list(self.logs))
+        return max(sum(log.length(stage) - recovery.warm[stage].seen.get(log.talk, 0) for log in list(self.logs))
+                   for stage in recovery.protect)
 
     def close(self):
         self.recovery.close()

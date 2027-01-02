@@ -11,7 +11,8 @@ export const picture = {
   switching: false,     // are the workers being connected in another way?
   several: false,       // are they connected for several answers at once?
   canPull: true, longest: 1000, model: "",
-  method: "follow", protect: 1,
+  method: "follow",
+  follows: new Map(),   // the address of a spare, as text -> the stage that it keeps up with
   sockets: [],
   current: [],          // the numbers of the turns that are being written, or were last
   turns: new Map(),     // every turn that we saw being written, by its number, see makeTurn()
@@ -109,7 +110,7 @@ const changes = {
     });
   },
   ready(event) {
-    Object.assign(picture, { switching: false, method: event.method, protect: event.protect, sockets: [
+    Object.assign(picture, { switching: false, method: event.method, follows: new Map(), sockets: [
       ...event.stages.map((each) => makeSocket("on", each.stage, each.address, each.layers)),
       ...event.spares.map((address) => makeSocket("off", null, address)),
     ] });
@@ -168,7 +169,11 @@ const changes = {
     picture.since = picture.lastWord;
     addMarks(socket.stage);
   },
+  warm(event) {                 // a spare has the layers of this stage now, and begins to read along
+    picture.follows.set(String(event.address), event.stage);
+  },
   recovered(event) {
+    picture.follows.delete(String(event.address));
     const before = picture.sockets.filter((each) => each.stage === event.stage);
     for (const each of before) each.state = "dead";
     const spare = socketAt(event.address);

@@ -9,7 +9,9 @@ A test like this can also be blind and never find anything. So at the end we tak
 safety rules out of the code, one after the other, and check that it notices.
 """
 
+import os
 from contextlib import suppress
+from itertools import islice
 
 import pytest
 
@@ -102,6 +104,21 @@ def test_the_words_survive_every_moment(world, kind, method):
     # If two neighbours are gone before we could ask them for their layers, a clear message
     # is all we can give. That are 3 x 3 ways for workers 1 and 2, and as many for 2 and 3.
     assert refused == (18 if kind is double else 0)
+
+
+def some_pairs(world, method):
+    """With three warm spares there are far too many pairs to try them all in each run."""
+    return islice(double(world, method), 7, None, int(os.environ.get("EVERY", "25")))
+
+
+@pytest.mark.parametrize("kind", [single, late, some_pairs])
+@pytest.mark.parametrize("method", ["spare", "follow"])
+def test_every_worker_has_its_own_spare(world, kind, method):
+    """Three warm spares instead of one, so much more can happen at the same time."""
+    world.protect, world.spares = (1, 0, 2), 3
+    count, wrong, refused = try_all(world, method, kind(world, method))
+    print(f"{kind.__name__}, {method}: {count} runs")
+    assert not wrong, f"{len(wrong)} of {count} plans went wrong, for example {wrong[:3]}"
 
 
 def test_all_methods_write_the_same_when_nothing_breaks(world):

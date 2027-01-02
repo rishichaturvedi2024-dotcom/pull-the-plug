@@ -193,7 +193,6 @@ class Line(Team):
         return output
 
     def _forget(self, stage, log):
-        if stage == self.recovery.protect:
-            self.recovery.forget(log.talk)
+        self.recovery.forget(log.talk, stage)
         with suppress(Closed):  # if this worker is dead, its memory is gone anyway
             self.links[stage].forget(self.run_number, log.talk)

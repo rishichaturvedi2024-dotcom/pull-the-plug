@@ -161,14 +161,16 @@ There is one idea: **a replacement whose memory ends at token k needs the log fr
 
 Finding a replacement, in order:
 
-1. the warm spare, if it protects this stage
-2. if it protects another stage: a spare that did not fail the last time, and if there is none, the warm spare itself. It has to load other layers and read the whole log
+1. the warm spare that protects this stage, if there is one
+2. if only other stages have one: a spare that did not fail the last time, and if there is none, the warm spare of another stage. It has to load other layers and read the whole log
 3. any address in the spares list that answers (it is told to `load` the layers). Workers that failed may be back
 4. start a new local worker program
 
 Step 2 comes before step 3 because of Windows, which takes half a second to say that nobody is there.
 
 The log is replayed in one go. This is about seven times faster than repeating the original small steps, but the rounding differs slightly, so scores can move by a few hundred-thousandths. The top two scores are nearly always much further apart than that, so the words stay the same. The tests check this instead of assuming it.
+
+**Who gets a warm spare.** `protect` is one stage, or a list of stages with the most important one first. One warm spare protects one stage. If there are fewer spares than stages in the list, the first ones in the list get them. After a death the list is gone through again, so a new spare goes where one is missing. The app passes all stages, the middle one first: with `--spares 1` only worker 2 is protected, and with `--spares 3` everybody is.
 
 If the replacement dies too, try the next one. A dead worker's address goes to the end of the spares list, because it may come back. After each recovery `run` goes up by one, and anything carrying an older number is thrown away.
 
@@ -231,6 +233,7 @@ class Diary:                                  # a context manager; safe to use f
 | `type` | Other keys |
 |---|---|
 | `ready` | `stages: [{stage, layers, address}]`, `spares: [address]`, `method`, `protect` |
+| `warm` | `stage`, `address`: this spare has the layers of this stage now, and gets ready |
 | `question` | `text`, `tokens` |
 | `token` | `n`, `id`, `text` (null when `generate` is used directly), `ms` |
 | `beat` | `stage`, `ms` |

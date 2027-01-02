@@ -25,6 +25,7 @@ def describe(number):
     return {
         "method": METHODS[number % 5],  # taking turns, so each gets a fifth
         "stage": dice.randrange(3),
+        "protect": (1, 0, 2) if number % 2 else 1,
         # One case in five hits while the question itself is being read.
         "token": 0 if dice.random() < 0.2 else dice.randrange(1, MAX_NEW - 5),
         "how": "freeze" if dice.random() < 0.25 else "kill",
@@ -41,7 +42,7 @@ def name(number):
 def test_kill(make_team, crew, reference, number):
     case = describe(number)
     accident = Accident(crew, case, random.Random(1000 + number))
-    team = make_team(method=case["method"], on_event=accident.listen, start_local=accident.start_local,
+    team = make_team(method=case["method"], protect=case["protect"], on_event=accident.listen, start_local=accident.start_local,
                      patience=1.0, longest_pause=0)  # so `auto` starts to follow at once
     accident.team = team
     # It happens while any of the three stages is working on this token, or on the next one.

@@ -143,7 +143,7 @@ The published measurements in `bench/results` stay as they are, and the page "Re
 - The short pause needs a worker that closes its connections. If a laptop freezes or its network is cut, noticing it takes 1.0 to 1.3 s more with the normal setting.
 - On a very bad network, a healthy worker can be taken for a dead one. In a test where the connections dropped out again and again, that happened 3 times in 24 s on Windows and never on Linux. The words stayed right, but each false alarm costs a pause.
 - A worker gets at most 120 seconds for one piece of work. After that it counts as stuck, even if it still answers.
-- Only worker 2 has a spare that reads along. If another worker dies, the spare first has to load its layers and read the whole log.
+- Normally only worker 2 has a spare that reads along. If another worker dies, the spare first has to load its layers and read the whole log. `python -m web.server --spares 3` gives every worker its own spare, if there is enough memory for three more programs.
 - After a death, the app starts a new spare while the answer goes on. That takes several seconds. If a second worker dies before the new spare is ready, the answer has to wait for a new program. I saw a pause of 8.9 s in such a case.
 - For the speed test, each program could use one processor core, as if it were a laptop of its own. So the split model had more cores in total. It makes a single answer no faster.
 - On a slow network it gets slow: with 50 ms delay each way, a token takes 3.5 times as long.

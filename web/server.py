@@ -176,7 +176,7 @@ def read_options(arguments=None):
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--open", action="store_true", help="open the page, on the next port if this one is taken")
     parser.add_argument("--stages", type=int, default=3, help="how many workers share the model")
-    parser.add_argument("--spares", type=int, default=1, help="how many workers wait")
+    parser.add_argument("--spares", type=int, default=1, help="how many workers wait. With 3, every worker has its own")
     parser.add_argument("--workers", type=addresses, default=[], help="host:port,host:port in layer order")
     parser.add_argument("--spare-addresses", type=addresses, default=[], help="host:port,host:port")
     parser.add_argument("--diary", default=HERE.parent / "diary.db", help="the file that keeps all answers")

@@ -224,6 +224,7 @@ def describe(number):
     return {
         "method": Line.METHODS[number % 3],
         "stage": dice.randrange(3),
+        "protect": (1, 0, 2) if number % 2 else 1,
         # 0 means: while the questions are being read. 120 tokens are written in all.
         "token": 0 if dice.random() < 0.2 else dice.randrange(1, 4 * (MAX_NEW - 5)),
         "how": "freeze" if dice.random() < 0.25 else "kill",
@@ -240,7 +241,7 @@ def name(number):
 def test_kill(make_line, crew, answers, number):
     case = describe(number)
     accident = Accident(crew, case, random.Random(6000 + number))
-    line = make_line(method=case["method"], on_event=accident.listen, start_local=accident.start_local,
+    line = make_line(method=case["method"], protect=case["protect"], on_event=accident.listen, start_local=accident.start_local,
                      patience=1.0, longest_pause=0)
     accident.team = line
     if case["token"]:

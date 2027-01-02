@@ -132,8 +132,9 @@ function socketText(socket) {
   if (socket.tookOver) return "took over";
   if (socket.stage !== null) return `layers ${socket.layers[0] + 1}–${socket.layers[1] + 1}`;
   if (picture.phase === "stopped" && socket === picture.sockets.find((each) => each.state === "off")) return "taking over";
-  if (["follow", "auto"].includes(picture.method)) return `follows worker ${picture.protect + 1}`;
-  return picture.method === "spare" ? `copies worker ${picture.protect + 1}` : "waiting";
+  const stage = picture.follows.get(String(socket.address));
+  if (stage === undefined) return "waiting";
+  return `${picture.method === "spare" ? "copies" : "follows"} ${workerName(stage).toLowerCase()}`;
 }
 
 // ---- The plugs fall out and go in
