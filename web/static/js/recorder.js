@@ -194,7 +194,7 @@ function speedGraph(words) {
       }).join("");
     },
     points: words.map((word) => ({ x: word.n, text: `Word ${word.n}, ${shown(word)}: ${inMs(word.ms)}${died(word) ? `. ${workerName(died(word).stage)} was unplugged here` : word === words[0] ? ". The first one takes longer, because the question is read" : ""}` })),
-    hint: "Point at a bar or tap it to see its word. Dark bars are pulled plugs, with the pause above them.",
+    hint: `Point at a bar or tap it to see its word.${words.some(died) ? " The darkest bars are pulled plugs, with the pause above them." : ""}`,
   });
 }
 
