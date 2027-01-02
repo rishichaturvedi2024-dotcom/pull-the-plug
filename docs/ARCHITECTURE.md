@@ -52,7 +52,8 @@ Left out on purpose: strangers on the internet (there is no password, so use you
 | `plug/choose.py` | predict the pause and pick a recovery method | |
 | `bench/badwifi.py` | sits in the middle and makes the network bad | |
 | `bench/run.py`, `bench/charts.py` | experiments, results, charts | coordinator, local, badwifi, choose |
-| `web/server.py`, `web/static/` | the app in the browser | coordinator, local |
+| `web/demo.py` | what the app does: owns the workers, answers, and keeps the log for the pages | coordinator, line, local, diary |
+| `web/server.py`, `web/static/` | the web addresses, the command line, and the pages | demo, tasks, results |
 | `web/tasks.py` | the prompts of the use cases, and finding the right notes | |
 
 ## Messages (`plug/wire.py`)
@@ -240,7 +241,7 @@ class Diary:                                  # a context manager; safe to use f
 
 `dead` is sent as soon as the heartbeat notices, even if that stage isn't needed yet. `pauses` keeps the `recovered` events. `notice` is the time from the last useful progress to the moment the death was noticed.
 
-### Extra events from `web/server.py`
+### Extra events from `web/demo.py`
 
 `loading`, `free`, `asked` (`questions`), `switching`, `pulled`, `compared` (`same`, and `clean`: nobody interrupted the answer that it was compared with), `deleted` (`turns`) and `spare`. They are for the page only. `POST /ask` takes one question and `POST /ask-many` two to four. `beat` is not passed on, because there are too many.
 

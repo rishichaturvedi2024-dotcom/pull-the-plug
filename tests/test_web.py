@@ -20,7 +20,8 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from web.server import GONE, Demo, find_port, make_app, port_is_taken, read_options, worth_printing
+from web.demo import GONE, Demo
+from web.server import find_port, make_app, port_is_taken, read_options, worth_printing
 from web.tasks import best_passages, cut
 
 ANSWER = ("A ceiling fan does not make the air colder. It moves the air over your skin, and "
