@@ -125,6 +125,10 @@ def make_app(demo):
     def forget(number: int):
         demo.forget(number)
 
+    @app.get("/pulls")
+    def pulls():
+        return demo.diary.pulls()
+
     @app.get("/results")
     def measured():
         return results()

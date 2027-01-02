@@ -7,13 +7,14 @@ import { startWall } from "./wall.js";
 import { leaveChat, showChat } from "./chat.js";
 import { showUse, showUses } from "./use.js";
 import { showHow } from "./how.js";
+import { showPulls } from "./pulls.js";
 import { showRecorder } from "./recorder.js";
 import { showResults } from "./results.js";
 import { showHistory } from "./history.js";
 
 const byId = (id) => document.getElementById(id);
-const PAGES = [["chat", "Chat"], ["use", "Use cases"], ["how", "How it works"], ["results", "Results"], ["history", "History"]];
-const HIDDEN = [["recorder", "Flight recorder", "how"]];     // not in the menu. "How it works" leads to it
+const PAGES = [["chat", "Chat"], ["use", "Use cases"], ["how", "How it works"], ["results", "Graphs"], ["history", "History"]];
+const HIDDEN = [["recorder", "This answer", "results"], ["pulls", "Your plugs", "results"]];     // tabs of "Graphs"
 
 const where = () => {
   const [name = "chat", detail] = location.hash.replace(/^#\/?/, "").split("/");
@@ -37,6 +38,7 @@ function show() {
   if (name === "use") (detail ? showUse : showUses)(page, detail);
   if (name === "how") showHow(page);
   if (name === "recorder") showRecorder(page);
+  if (name === "pulls") showPulls(page);
   if (name === "results") showResults(page);
   if (name === "history") showHistory(page);
   document.querySelector(".app").classList.toggle("in-chat", name === "chat");

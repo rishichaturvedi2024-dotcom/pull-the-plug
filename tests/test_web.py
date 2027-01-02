@@ -1053,6 +1053,28 @@ def test_the_results_come_from_the_files(browser):
     follow = next(each for each in shown["small"]["pauses"] if each["method"] == "follow")
     assert shown["small"]["lengths"][-1] == 300 and 0 < follow["seconds"][-1] < 1
     assert shown["small"]["memory"]["split"]["largest"] < shown["small"]["memory"]["whole"]["largest"]
+    network = shown["small"]["network"]
+    assert network["delays"] == [0, 5, 20, 50]
+    assert all(len(each["seconds"]) == 4 and min(each["seconds"]) > 0 for each in network["pauses"])
+
+
+def test_the_graphs_get_every_pulled_plug(browser, demo):
+    """Two answers in one chat, with a plug pulled in each. A crash of the whole program is not a pulled plug."""
+    assert browser.get("/pulls").json() == []
+    diary = demo.diary
+    first = diary.begin("One", [1], 9, True)
+    second = diary.begin("Two", [1], 9, True, chat=first)
+    for number, length, at, seconds in ((first, 5, 2, 0.1), (second, 4, 3, 4.0)):
+        for n in range(1, length + 1):
+            diary.write(number, n, "a")
+            if n == at:
+                diary.pause(number, {"type": "recovered", "stage": 1, "method": "follow", "replayed": 7, "seconds": {"total": seconds}})
+    diary.pause(second, {"type": "crash"})
+    pulls = browser.get("/pulls").json()
+    assert [pull["seconds"] for pull in pulls] == [0.1, 4.0]
+    assert pulls[0] == {"stage": 1, "method": "follow", "replayed": 7, "seconds": 0.1}
+    chat, = browser.get("/chats").json()
+    assert (chat["tokens"], chat["marks"]) == (9, [2, 5 + 3, 5 + 4])
 
 
 def test_a_port_that_is_in_use_is_noticed():

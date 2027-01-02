@@ -182,8 +182,10 @@ const changes = {
     if (!picture.check) picture.flight.reads.push(event);
   },
   recovered(event) {
-    if (!picture.check) picture.flight.pauses.push(event);
+    // It may have followed this worker, or another one that has to do without it now.
+    const spareOf = picture.follows.get(String(event.address));
     picture.follows.delete(String(event.address));
+    if (!picture.check) picture.flight.pauses.push({ ...event, spareOf });
     const before = picture.sockets.filter((each) => each.stage === event.stage);
     for (const each of before) each.state = "dead";
     const spare = socketAt(event.address);

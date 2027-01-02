@@ -4,7 +4,7 @@
 
 A chatbot on your own computer. Its language model is split over several programs or laptops. Kill one in the middle of a sentence, and the answer goes on, word for word the same.
 
-![A chat with two answers. Worker 2 was unplugged in the middle of both, and a spare took over after 0.06 and 0.10 seconds. The first answer was checked: word for word the same.](docs/pictures/finished.png)
+![A chat with two answers. Worker 2 was unplugged in the middle of both, and a spare took over after 0.04 and 0.03 seconds. The first answer was checked: word for word the same.](docs/pictures/finished.png)
 
 The small orange plugs in the text mark the spots where worker 2 was killed. These answers are short, so the pauses are too. The table below measures them after 300 tokens.
 
@@ -13,10 +13,13 @@ The small orange plugs in the text mark the spots where worker 2 was killed. The
 - **Chat.** It remembers the conversation. For the next question, the workers only read what is new: in one of my chats 20 tokens instead of 115.
 - **Use cases.** Summarise a text, translate it, fix your writing, ask your own notes, or ask three questions at once.
 - **Pull a plug at any moment, in all of them.** "Check the words" then writes the same answer again and compares every token.
-- **How it works**, as a film of six steps with the times of your own last pull, and the **results** as charts.
+- **How it works**, as a film of six steps with the times of your own last pull.
+- **Graphs.** One shows every word on its way through the workers, while the answer is being written. One has every plug you ever pulled. And one shows the measurements below.
 - **History.** Every chat is in one SQLite file on your computer. If the whole program is killed, it finishes the answer after the next start.
 
 ![The page that explains, step by step, how a spare takes over](docs/pictures/how-it-works.png)
+
+![Graphs of one answer. Each block is a worker computing one word. Where worker 2 was unplugged, its spare read 6 tokens, and the next word came. Below, a line shows how many tokens the spare was behind.](docs/pictures/graphs.png)
 
 ## Results
 
@@ -143,7 +146,7 @@ The published measurements in `bench/results` stay as they are, and the page "Re
 - The short pause needs a worker that closes its connections. If a laptop freezes or its network is cut, noticing it takes 1.0 to 1.3 s more with the normal setting.
 - On a very bad network, a healthy worker can be taken for a dead one. In a test where the connections dropped out again and again, that happened 3 times in 24 s on Windows and never on Linux. The words stayed right, but each false alarm costs a pause.
 - A worker gets at most 120 seconds for one piece of work. After that it counts as stuck, even if it still answers.
-- Normally only worker 2 has a spare that reads along. If another worker dies, the spare first has to load its layers and read the whole log. `python -m web.server --spares 3` gives every worker its own spare, if there is enough memory for three more programs.
+- Normally only worker 2 has a spare that reads along. If another worker dies, the spare first has to load its layers and read the whole log. `python -m web.server --spares 3` gives every worker its own spare. Each spare needs 0.82 GB. On my laptop I pulled the plugs of workers 1, 3 and 2 during one answer. With one spare, the pauses were 0.24, 5.09 and 0.04 s. With three, they were 0.03, 0.03 and 0.04 s. That was one run each.
 - After a death, the app starts a new spare while the answer goes on. That takes several seconds. If a second worker dies before the new spare is ready, the answer has to wait for a new program. I saw a pause of 8.9 s in such a case.
 - For the speed test, each program could use one processor core, as if it were a laptop of its own. So the split model had more cores in total. It makes a single answer no faster.
 - On a slow network it gets slow: with 50 ms delay each way, a token takes 3.5 times as long.

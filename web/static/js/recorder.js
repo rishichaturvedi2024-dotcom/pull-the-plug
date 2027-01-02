@@ -1,4 +1,5 @@
-// The flight recorder: every word of the newest answer on its way through the workers.
+// "This answer": the newest answer in graphs, while it is being written. The time for each word,
+// the way of every word through the workers (the flight recorder), and how far the spares are.
 //
 // Each worker has a row, and time runs from left to right. A block is one visit: the time
 // between sending something to a worker and getting its answer. The places come from two
@@ -6,6 +7,7 @@
 // them by --scale, so a closer look only changes that one number and draws nothing again.
 
 import { h, many, workerName } from "./tools.js";
+import { evenly, graphTabs, inMs, middle, plot, renew, roundTicks } from "./charts.js";
 import { onChange, picture } from "./live.js";
 
 const LOOKS = [["all", "Whole answer"], ["near", "Seconds"], ["close", "Single words"]];
@@ -23,22 +25,27 @@ export function showRecorder(page) {
     empty: h("p", {}, "There is no answer to look at yet. ", h("a", { href: "#/chat" }, "Ask something"), ", and come back here while it is being written."),
     names: h("div", { class: "names", "aria-hidden": "true" }), rows: h("div", { class: "rows" }),
     word: h("div", { class: "one-word", "aria-live": "polite" }), sums: h("div", { class: "sums" }),
+    speed: h("div"), behind: h("div"), behindSection: h("section", { class: "section" }),
   };
   parts.scroller = h("div", { class: "scroller", tabindex: "0", role: "group", "aria-label": "The flight. Use the arrow keys to go from word to word." }, parts.rows);
-  parts.full = h("div", {}, choices,
+  parts.behindSection.append(h("h2", {}, "How far behind the spare is"), h("p", {}, "A spare waits until there are enough new tokens, and then reads them in one go. So the line climbs and falls. " +
+    "If a plug is pulled, only this much has to be read. The line has a gap while there is no spare."), parts.behind);
+  parts.full = h("div", {},
+    h("section", { class: "section" }, h("h2", {}, "The time for each word"), parts.speed),
+    h("section", { class: "section" }, h("h2", {}, "Flight recorder"), h("p", {}, "Every word on its way through the workers. Time runs from left to right. Choose a block to see its word."), choices,
     h("div", { class: "flight" }, parts.names, parts.scroller),
     h("ul", { class: "legend" }, [["work", "computing"], ["way", "on the way"], ["spare", "a spare reading"], ["t1", "noticing a pulled plug"], ["t2", "getting the spare"]].map(([kind, name]) => h("li", {}, h("i", { class: kind }), name))),
     h("div", { class: "pick" }, parts.word, h("div", { class: "moves" },
       h("button", { class: "button second", type: "button", onclick: () => choose(chosen - 1) }, "Word before"),
-      h("button", { class: "button second", type: "button", onclick: () => choose(chosen + 1) }, "Next word"))),
+      h("button", { class: "button second", type: "button", onclick: () => choose(chosen + 1) }, "Next word")))),
+    parts.behindSection,
     h("section", { class: "section" }, h("h2", {}, "Where the time goes"), parts.sums));
   parts.scroller.onkeydown = (event) => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
     if (step) { event.preventDefault(); choose(chosen + step); }
   };
-  page.append(h("div", { class: "inner recorder" }, h("a", { class: "alone", href: "#/how" }, "Back to How it works"),
-    h("h1", {}, "Flight recorder"),
-    h("p", { class: "lead" }, "The newest answer, word by word, on its way through the workers. Time runs from left to right. Choose a block to see its word."),
+  page.append(h("div", { class: "inner recorder" }, graphTabs("recorder"), h("h1", {}, "This answer, word by word"),
+    h("p", { class: "lead" }, "These graphs grow while the answer is being written. Pull a plug and watch what happens."),
     parts.empty, parts.full));
   drawn = null;
   draw();
@@ -56,6 +63,7 @@ function draw() {
     drawn = { flight, rows: new Map(), words: 0, reads: 0, pauses: 0, seconds: 0, start: flight.words[0].hops[0].began };
     chosen = null;
     parts.rows.replaceChildren(h("div", { class: "axis" }));
+    parts.speed.replaceChildren();          // nobody reads a value of the answer before
     parts.names.replaceChildren(h("div", { class: "axis" }));
     for (const hop of flight.words[0].hops) row(hop.stage);
   }
@@ -69,6 +77,7 @@ function draw() {
   drawAxis();
   setScale();
   drawSums();
+  drawSlowly();
   drawMoves();
   if (fresh) choose(flight.pauses.length ? flight.words.findIndex((word) => word.hops.some((hop) => hop.work === null)) : 0);
 }
@@ -123,9 +132,79 @@ function setScale() {
   parts.rows.style.setProperty("--seconds", drawn.seconds);
 }
 
+// ---- The two graphs that are drawn again from the beginning each time. Twice a second is enough,
+// because the processor is busy with the model.
+
+let waiting = 0;
+function drawSlowly() {
+  if (drawn.words === 1 || picture.phase === "finished") return drawGraphs();
+  waiting ||= setTimeout(drawGraphs, 500);
+}
+
+function drawGraphs() {
+  clearTimeout(waiting);
+  waiting = 0;
+  if (!parts.rows.isConnected) return;
+  const words = picture.flight.words.filter((word) => word.talk === 0);
+  if (!words.length) return;
+  renew(parts.speed, speedGraph(words));
+  const stages = [...new Set(picture.flight.reads.map((read) => read.stage))].sort();
+  parts.behindSection.hidden = !stages.length;
+  if (drawn.stages !== String(stages)) {
+    drawn.stages = String(stages);
+    parts.behind.replaceChildren(...stages.flatMap((stage) => [h("h3", {}, `Spare of ${workerName(stage).toLowerCase()}`), h("div")]));
+  }
+  stages.forEach((stage, i) => renew(parts.behind.querySelectorAll(":scope > div")[i], behindGraph(words, stage)));
+}
+
+const died = (word) => word.hops.find((hop) => hop.work === null);
+const wordAxis = (words) => ({ place: evenly(words[0].n - 0.5, Math.max(words[0].n + 19, words.at(-1).n) + 0.5),
+  ticks: roundTicks(Math.max(20, words.at(-1).n)).filter((each) => each > words[0].n).map((each, i) => [each, i ? each : `word ${each}`]) });
+
+/** One bar for each word. A bar that would be far too high is cut, and says how high it is. */
+function speedGraph(words) {
+  const top = 2.2 * middle(words.map((word) => word.ms));
+  return plot({
+    label: "How long each word took", height: 220, left: 62, across: wordAxis(words), up: { place: evenly(0, top), ticks: roundTicks(top).map((each) => [each, `${each} ms`]) },
+    draw: (x, y) => {
+      const thick = Math.max(1, Math.min(14, 0.64 * (x(2) - x(1))));
+      let free = 0;             // a label needs room. The line below the graph tells the others
+      return words.map((word) => {
+        const high = word.ms > top, kind = died(word) ? "pulled" : word === words[0] ? "first" : "";
+        const bar = `<path class="word-bar ${kind}" style="stroke-width:${kind === "pulled" ? Math.max(4, thick) : thick}" d="M${x(word.n)} ${y(0)}V${y(high ? top : word.ms)}"/>`;
+        if (kind !== "pulled" || x(word.n) < free) return bar;
+        free = x(word.n) + 66;
+        return `${bar}<text class="bar-name" x="${x(word.n) + 6}" y="${y(top) + 11}">+${inMs(died(word).ms)}</text>`;
+      }).join("");
+    },
+    points: words.map((word) => ({ x: word.n, text: `Word ${word.n}, ${shown(word)}: ${inMs(word.ms)}${died(word) ? `. ${workerName(died(word).stage)} was unplugged here` : word === words[0] ? ". The first one takes longer, because the question is read" : ""}` })),
+    hint: "Point at a bar or tap it to see its word. Dark bars are pulled plugs, with the pause above them.",
+  });
+}
+
+/** Tokens that the worker has read, and its spare has not. */
+function behindGraph(words, stage) {
+  const turn = picture.turns.get(picture.current[0]);
+  const reads = picture.flight.reads.filter((read) => read.stage === stage && read.talk === 0);
+  const points = [];
+  for (const word of words) {
+    const end = word.hops.at(-1).began + word.hops.at(-1).ms / 1000;
+    // Once a spare has taken a dead worker's place, there is none until the next one begins to read.
+    const gone = picture.flight.pauses.findLast((pause) => pause.spareOf === stage && pause.time <= end);
+    const known = reads.findLast((read) => read.began + read.ms / 1000 <= end && (!gone || read.began > gone.time));
+    if (known) points.push({ x: word.n, behind: Math.max(0, turn.asked + word.n - 1 - known.until) });
+  }
+  const most = Math.max(20, ...points.map((point) => point.behind));
+  return plot({
+    label: `How many tokens the spare of ${workerName(stage)} is behind`, height: 150, left: 62, across: wordAxis(words), up: { place: evenly(0, most), ticks: roundTicks(most).filter((each) => each % 1 === 0).map((each) => [each, each]) },
+    draw: (x, y) => `<path class="behind" d="${points.map((point, i) => `${i && points[i - 1].x === point.x - 1 ? "L" : "M"}${x(point.x)} ${y(point.behind)}`).join("")}"/>`,
+    points: points.map((point) => ({ x: point.x, text: `At word ${point.x}: ${many(point.behind, "token")} behind` })),
+    hint: "Point at the line or tap it to see how many tokens.",
+  });
+}
+
 // ---- One word
 
-const inMs = (ms) => `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
 const shown = (word) => (word.text?.trim() ? `“${word.text.trim()}”` : "A token without letters");
 
 function choose(number, scroll = true) {
@@ -134,11 +213,11 @@ function choose(number, scroll = true) {
   chosen = Math.max(0, Math.min(words.length - 1, number));
   const word = words[chosen], { hops } = word;
   for (const each of word.blocks ?? []) each.classList.add("chosen");
-  const died = hops.find((hop) => hop.work === null);
+  const lost = died(word);
   parts.word.replaceChildren(h("h3", {}, shown(word)), h("p", {},
     `Word ${word.n}${picture.current.length > 1 ? ` of answer ${word.talk + 1}` : ""}. `,
     hops.map((hop) => `${workerName(hop.stage)}: ${hop.work === null ? "unplugged here" : inMs(hop.ms)}`).join(", "),
-    died ? `. Getting over it took ${(died.ms / 1000).toFixed(2)} s.` : "."));
+    lost ? `. Getting over it took ${(lost.ms / 1000).toFixed(2)} s.` : "."));
   drawMoves();
   if (scroll) showChosen();
 }

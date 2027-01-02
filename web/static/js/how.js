@@ -38,13 +38,13 @@ export function showHow(page) {
   const notice = h("p", { class: "notice", role: "alert", style: "margin-top: 12px" });
   const methods = h("div", { class: "methods", role: "radiogroup", "aria-label": "Method" }, METHODS.map(([value, name, text]) => h("label", {},
     h("input", { type: "radio", name: "method", value, onchange: () => attempt(notice, () => call("POST", "/method", { method: value })).then(drawMethods) }),
-    h("b", {}, name), h("em", { "data-method": value }), h("span", {}, text))));
+    h("b", {}, name), h("em", { "data-method": value }), h("span", {}, text), h("i", { class: "how-long", "aria-hidden": "true" }))));
   radios = [...methods.querySelectorAll("input")];
   page.append(h("div", { class: "inner" },
     h("h1", {}, "How it survives a pulled plug"),
     h("p", { class: "lead" }, "Six steps. Click through them, or use the arrow keys."), film,
     h("section", { class: "section" }, h("h2", {}, "Your last pull"), last,
-      h("p", {}, h("a", { class: "alone", href: "#/recorder" }, "Open the flight recorder"))),
+      h("p", {}, h("a", { class: "alone", href: "#/recorder" }, "See the whole answer in graphs"))),
     h("section", { class: "section" }, h("h2", {}, "Choose the method"),
       h("p", {}, "All of them end with the same words. They differ in how long you wait, and in what being prepared costs. " +
         "The times are measured pauses, 300 tokens into an answer."), methods, notice)));
@@ -57,9 +57,12 @@ export function showHow(page) {
   drawLast();
   drawMethods();
   call("GET", "/results").then(({ small }) => {
+    const longest = Math.max(...small.pauses.map((each) => each.seconds.at(-1)));
     for (const { method, seconds } of small.pauses) {
       const place = methods.querySelector(`[data-method=${method}]`);
-      if (place) place.textContent = `${seconds.at(-1).toFixed(2)} s`;
+      if (!place) continue;
+      place.textContent = `${seconds.at(-1).toFixed(2)} s`;
+      place.parentElement.querySelector(".how-long").style.width = `${100 * seconds.at(-1) / longest}%`;
     }
   }).catch(() => {});           // the page is still useful without the times
 }
@@ -87,6 +90,7 @@ function drawFilm() {
   film.scrollLeft = from / 720 * film.querySelector(".scene").clientWidth;
   const wanted = new Set(on.split(" "));
   for (const part of film.querySelectorAll("[data-part]")) {
+    part.classList.toggle("later", ["w1", "w2", "w3", "c", "log", "spare"].includes(part.dataset.part));     // a faint outline is enough to see that more comes
     part.classList.toggle("hidden", !part.dataset.part.split(" ").some((name) => wanted.has(name)));
   }
 }

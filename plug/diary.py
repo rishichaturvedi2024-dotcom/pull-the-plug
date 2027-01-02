@@ -111,19 +111,36 @@ class Diary:
         self._change("INSERT INTO pauses VALUES (?, ?)", (number, json.dumps(event)))
 
     def chats(self, limit=200):
-        """All chats, the ones used last first: number, title, started, turns and plugs pulled."""
+        """All chats, the ones used last first: number, title, started, turns and plugs pulled.
+
+        `tokens` is the length of all its answers, and `marks` are the places where a plug was pulled.
+        """
+        pulled = {}
+        for number, event in self._look_up("SELECT conversation, event FROM pauses"):
+            pulled.setdefault(number, []).append(json.loads(event).get("at", 0))
         rows = self._look_up(
             "SELECT COALESCE(chat, number), COALESCE(title, question), started, "
-            "(SELECT COUNT(*) FROM pauses WHERE conversation = number) "
+            "number, (SELECT COUNT(*) FROM tokens WHERE conversation = number) "
             "FROM conversations WHERE question IS NOT NULL ORDER BY number")
         chats = {}
-        for number, title, started, pulls in rows:
+        for number, title, started, turn, tokens in rows:
             # The first turn gives the chat its title.
-            chat = chats.setdefault(number, {"number": number, "title": title, "turns": 0, "pulls": 0})
+            chat = chats.setdefault(number, {"number": number, "title": title, "turns": 0, "pulls": 0,
+                                             "tokens": 0, "marks": []})
             chat["turns"] += 1
-            chat["pulls"] += pulls
+            marks = pulled.get(turn, [])
+            chat["pulls"] += len(marks)
+            chat["marks"] += [chat["tokens"] + at for at in marks]
+            chat["tokens"] += tokens
             chat["started"] = started
         return sorted(chats.values(), key=lambda chat: chat["started"], reverse=True)[:limit]
+
+    def pulls(self, limit=500):
+        """The newest pulled plugs of all chats, oldest first. A crash of the whole program is not one."""
+        rows = self._look_up("SELECT event FROM pauses ORDER BY rowid DESC LIMIT ?", (limit,))
+        events = [json.loads(event) for (event,) in reversed(rows)]
+        return [{"stage": event["stage"], "method": event.get("method", ""), "replayed": event.get("replayed", 0),
+                 "seconds": event["seconds"]["total"]} for event in events if event.get("type") != "crash"]
 
     def chat(self, number):
         """All turns of a chat, oldest first. An empty list if there is no such chat."""

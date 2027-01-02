@@ -1,7 +1,7 @@
 // The use cases: a few jobs with their own page. Each one builds a prompt (web/tasks.py) and
 // opens a chat with the answer, so you can ask on.
 
-import { attempt, call, h, icon } from "./tools.js";
+import { attempt, call, drawing, h, icon } from "./tools.js";
 import { currentTurns, isBusy, mine, onChange, picture } from "./live.js";
 import { answerText } from "./text.js";
 
@@ -49,11 +49,24 @@ const USES = {
   },
 };
 
+// What goes in, and what comes out.
+const paper = (x, inside) => `<rect class="paper" x="${x}" y="6" width="58" height="68" rx="5"/>${inside}`;
+const lines = (x, widths, first = 20, gap = 9) => widths.map((width, i) => `<path class="ink" d="M${x} ${first + i * gap}h${width}"/>`).join("");
+const word = (x, text) => `<text x="${x}" y="45" text-anchor="middle">${text}</text>`;
+const PICTURES = {
+  summarise: paper(4, lines(12, [42, 38, 42, 34, 42, 24])) + paper(98, [26, 40, 54].map((y) => `<circle class="dot" cx="109" cy="${y}" r="3"/><path class="ink" d="M117 ${y}h30"/>`).join("")),
+  translate: paper(4, word(33, "Hello")) + paper(98, word(127, "Salut")),
+  notes: paper(4, lines(12, [42, 38, 42, 34, 42, 24])) + paper(98, `<path class="found" d="M104 26h46v16h-46z"/>` + lines(108, [36, 28], 31, 8) + lines(108, [20], 56)),
+  rewrite: paper(4, `<path class="wrong" d="M12 26q4-5 8 0t8 0t8 0t8 0M12 40q4-5 8 0t8 0t8 0M12 54q4-5 8 0t8 0t8 0t8 0"/>`) + paper(98, lines(106, [42, 30, 42], 26, 14)),
+  three: [4, 14, 24].map((x) => `<rect class="paper" x="${x}" y="${6 + x / 2}" width="38" height="44" rx="4"/>`).join("") + [98, 121, 144].map((x) => `<rect class="paper" x="${x - 4}" y="18" width="20" height="44" rx="4"/>` + lines(x, [12, 12, 8], 30, 9)).join(""),
+};
+const picturesOf = (name) => drawing(`<svg class="in-and-out" viewBox="0 0 162 80" aria-hidden="true">${PICTURES[name]}<path class="arrow" d="M${name === "three" ? "68 40h16" : "70 40h20"}m-6-6l6 6l-6 6"/></svg>`);
+
 export function showUses(page) {
   page.append(h("div", { class: "inner" }, h("h1", {}, "Use cases"),
     h("p", { class: "lead" }, "Small jobs for the model on your own computer. You can pull a plug in every one of them."),
     h("div", { class: "uses" }, Object.entries(USES).map(([name, use]) =>
-      h("a", { href: `#/use/${name}` }, h("span", { class: "badge" }, icon(use.icon)),
+      h("a", { href: `#/use/${name}` }, picturesOf(name),
         h("div", {}, h("h2", {}, use.title), h("p", {}, use.short)), icon("next"))))));
 }
 

@@ -11,6 +11,7 @@ export function startWall() {
   onChange((events) => {
     drawNews();
     drawSockets();
+    drawPulse();
     events.forEach(readOut);
   });
   addEventListener("hashchange", drawNews);
@@ -79,6 +80,24 @@ function readOut(event) {
   if (event.type === "done" && !unfinished().length && currentTurns().length) say(wasStopped() ? "The answer was stopped." : "The answer is finished.");
   if (event.type === "compared" && event.checked) say(event.same ? "The words are the same." : "The words differ.");
   if (event.type === "error") say("Something went wrong.");
+}
+
+// ---- The last words as bars, like the strip of a heart monitor. It is a link to the graphs.
+
+const PULSE = 48;       // so many words fit
+const pulse = { title: h("span", {}, "Time for each word"), now: h("b"), bars: drawing(`<svg viewBox="0 0 240 64" aria-hidden="true"><path class="usual"/><path class="cut"/><path class="ground" d="M0 63.5H240"/></svg>`) };
+
+function drawPulse() {
+  const words = picture.flight.words.slice(-PULSE), box = byId("pulse");
+  box.hidden = words.length < 2 || isNewChat();
+  if (box.hidden) return;
+  if (!box.firstChild) box.append(h("div", {}, pulse.title, pulse.now), pulse.bars);
+  const times = words.map((word) => word.ms).sort((a, b) => a - b), usual = times[times.length >> 1];
+  const died = (word) => word.hops.some((hop) => hop.work === null);
+  const draw = (some) => words.map((word, i) => (some(word) ? `M${i * 5 + 2.5} 63V${63 - Math.max(2, Math.min(60, 26 * word.ms / usual))}` : "")).join("");
+  pulse.bars.querySelector(".usual").setAttribute("d", draw((word) => !died(word)));
+  pulse.bars.querySelector(".cut").setAttribute("d", draw(died));
+  pulse.now.textContent = `${Math.round(usual)} ms`;
 }
 
 // ---- The sockets

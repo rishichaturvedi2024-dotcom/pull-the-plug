@@ -22,7 +22,8 @@ def results(folder=RESULTS):
     checked = [row["same_tokens"] for row in rows if row.get("same_tokens", "") != ""]
     return {
         "machine": read_machine(small),
-        "small": {**pauses(small), **memory(small), **speed(small), **traffic(small)},
+        "small": {**pauses(small), **memory(small), **speed(small), **traffic(small),
+                  **network(small)},
         "big": {**pauses(big), **memory(big)},
         "runs": len(checked), "wrong": checked.count(0),
         "broke_off": {"small": len(read(small, "failures")), "big": len(read(big, "failures")),
@@ -62,3 +63,12 @@ def traffic(folder):
     rows = read(folder, "traffic")
     return {"traffic": {method: middle(pick(rows, method=method), "spare_bytes") / 1000
                         for method in ("spare", "follow")}}
+
+
+def network(folder):
+    """Seconds that a recovery took when every message needs so many milliseconds to arrive."""
+    rows = pick(read(folder, "network"), limit="delay")
+    delays = different(rows, "delay_ms")
+    return {"network": {"delays": delays, "pauses": [
+        {"method": method, "seconds": [middle(pick(rows, method=method, delay_ms=each), "total") for each in delays]}
+        for method in METHODS if pick(rows, method=method)]}}

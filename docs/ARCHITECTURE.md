@@ -210,6 +210,7 @@ class Diary:                                  # a context manager; safe to use f
     def pause(self, number, event)            # a `recovered` event
     def unfinished(self) -> list[dict]        # number, question, ids, tokens, words, max_new, stop, model, batch
     def history(self, limit=50) -> list[dict] # newest first, with the words, tokens and pauses
+    def pulls(self, limit=500) -> list[dict]  # the newest pulled plugs, oldest first
 ```
 
 - `Coordinator(..., diary=None)` and `Line(..., diary=None)` write to it if there is one.
@@ -301,6 +302,7 @@ Coordinator.again(turn)        # the same answer once more, not saved, to compar
 | `POST /check/TURN` | writes the same answer again without saving it, and sends `compared` |
 | `POST /finish/TURN` | writes the rest of an answer that was cut off |
 | `GET /chats`, `GET /chats/N`, `DELETE /chats/N` | the diary |
+| `GET /pulls` | the newest 500 pulled plugs of all chats, oldest first: `stage`, `method`, `replayed`, `seconds` |
 | `GET /results` | the numbers in `bench/results`, for the charts |
 
 Every `question`, `token`, `done` and `compared` event carries `turn`, its number in the diary. `asked` lists them as `turns`.
@@ -309,7 +311,9 @@ The server keeps all events in a list, and each page remembers how many it has s
 
 Only one job runs at a time. `in_background()` gives it out under a lock and notes its chat, and deleting a chat takes the same lock. So a question and a delete for one chat can't both succeed.
 
-**Pages** (`web/static`, plain JavaScript modules): `#/chat/N`, `#/use/NAME`, `#/how`, `#/results`, `#/history`. The wall with the plugs is next to all of them.
+**Pages** (`web/static`, plain JavaScript modules): `#/chat/N`, `#/use/NAME`, `#/how`, `#/history`, and the three tabs of "Graphs": `#/results` (the measurements), `#/recorder` (the newest answer, word by word) and `#/pulls` (every plug that was pulled here). The wall with the plugs is next to all of them.
+
+**Graphs** (`charts.js` has what they share). Each one is an SVG with one vertical axis. Pointing, tapping or the arrow keys tell the values of one place in the line below it. The graphs of a running answer are drawn again at most twice a second, because the processor is busy with the model.
 
 **Edge cases.** Nothing typed; text too long (the page says how long it may be); question during an answer; stop before the first word; plug pulled during a check; the program killed in the middle of a chat; a chat deleted while it is being written (refused); a database from before there were chats (each answer becomes a chat of its own).
 

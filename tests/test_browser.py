@@ -23,7 +23,7 @@ from web.server import make_app  # noqa: E402
 PATIENCE = 20_000       # milliseconds. The disk of a busy computer can stand still for 5 seconds
 expect.set_options(timeout=PATIENCE)
 SLEEP = "In a few sentences, why do we need sleep?"
-PAGES = ("chat", "use", "use/summarise", "use/translate", "use/notes", "use/rewrite", "use/three", "recorder",
+PAGES = ("chat", "use", "use/summarise", "use/translate", "use/notes", "use/rewrite", "use/three", "recorder", "pulls",
          "how", "results", "history")
 
 
@@ -358,7 +358,7 @@ def test_looking_at_another_page_during_an_answer(app, page):
     ask(page)
     app.write(3)
     expect(last_answer(page)).to_contain_text("essential")
-    page.get_by_role("link", name="Results").click()
+    page.get_by_role("link", name="Graphs").click()
     expect(page.get_by_role("heading", level=1)).to_contain_text("seconds instead of")
     app.write(3)
     page.locator("#recent a").click()
@@ -589,7 +589,7 @@ def test_how_it_works(app, open_page):
 @pytest.mark.parametrize("width", [1440, 390])
 def test_the_flight_recorder(app, open_page, width):
     page = open_page(app, "how", width=width, height=844)
-    page.get_by_role("link", name="Open the flight recorder").click()
+    page.get_by_role("link", name="See the whole answer in graphs").click()
     expect(page.get_by_text("There is no answer to look at yet")).to_be_visible()
     app.demo.writer.slowness = 0.1      # so that there is something to scroll
     app.demo.ask([SLEEP])
@@ -616,6 +616,76 @@ def test_the_flight_recorder(app, open_page, width):
     assert page.locator(".scroller").evaluate("(e) => e.scrollWidth > e.clientWidth")
     expect(page.locator(".sums dd")).to_have_text(["27 ms", "6.0 ms", "7.0 ms"])
     app.finish()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_the_graphs_of_an_answer(app, open_page, width):
+    page = open_page(app, "recorder", width=width, height=900)
+    ask_from(app, 5)
+    expect(page.locator(".word-bar")).to_have_count(5)
+    unplug(page)
+    app.write(3)
+    expect(page.locator(".word-bar.pulled")).to_have_count(1)
+    expect(page.locator(".word-bar")).to_have_count(8)
+    expect(page.get_by_role("heading", name="Spare of worker 2")).to_be_visible()
+    graph, values = page.locator(".chart svg").first, page.locator(".chart-values").first
+    graph.press("ArrowRight")
+    expect(values).to_contain_text("Word 1, “Sleep”: 40 ms. The first one takes longer")
+    for _ in range(5):
+        graph.press("ArrowRight")
+    expect(values).to_contain_text("Worker 2 was unplugged here")
+    graph.hover(position={"x": graph.bounding_box()["width"] - 20, "y": 60})
+    expect(values).to_contain_text("Word 8")
+    app.finish()
+
+
+def test_a_graph_goes_on_while_somebody_reads_it(app, open_page):
+    page = open_page(app, "recorder")
+    ask_from(app, 4)
+    bars, values = page.locator(".word-bar"), page.locator(".chart-values").first
+    expect(bars).to_have_count(4)
+    for _ in range(2):
+        page.locator(".chart svg").first.press("ArrowRight")
+    expect(values).to_contain_text("Word 2,")
+    app.write(3)
+    expect(bars).to_have_count(7)
+    expect(values).to_contain_text("Word 2,")
+    page.keyboard.press("ArrowRight")           # it still has the focus
+    expect(values).to_contain_text("Word 3,")
+    app.finish()
+
+
+def ask_from(app, words):
+    """Somebody asks on another device, and the answer has got this far."""
+    app.demo.ask([SLEEP])
+    app.write(words)
+
+
+def test_the_graph_on_the_wall(app, page):
+    expect(page.locator("#pulse")).to_be_hidden()
+    ask(page)
+    app.write(6)
+    expect(page.locator("#pulse")).to_contain_text("40 ms")
+    page.locator("#pulse").click()
+    expect(page.get_by_role("heading", name="This answer, word by word")).to_be_visible()
+    page.get_by_role("link", name="Your plugs").click()
+    expect(page.get_by_text("No plug pulled yet")).to_be_visible()
+    app.finish()
+
+
+def test_the_graph_of_all_plugs(app, page):
+    ask(page)
+    for pulled in (1, 2):
+        app.write(3)
+        unplug(page)
+        app.write(1)
+        expect(page.locator(".pull")).to_have_count(pulled)
+    app.finish()
+    page.goto(app.home + "#/pulls")
+    expect(page.get_by_role("heading", name="2 pulled plugs, and the answers went on")).to_be_visible()
+    expect(page.locator(".pull-dot")).to_have_count(2)
+    page.goto(app.home + "#/history")
+    expect(page.locator(".strip i")).to_have_count(2)
 
 
 def test_every_spare_says_whom_it_follows(tmp_path, chrome):
@@ -655,7 +725,7 @@ def test_a_short_pause_fills_its_bar_too(app, page):
 def test_results(app, open_page):
     page = open_page(app, "results")
     expect(page.get_by_role("heading", level=1)).to_contain_text("seconds instead of")
-    expect(page.locator(".chart")).to_have_count(3)
+    expect(page.locator(".chart")).to_have_count(5)
     assert not re.search(r"NaN|undefined|null|Infinity", page.locator("#page").inner_html())
 
 
@@ -749,7 +819,7 @@ def test_a_new_chat_invites_again(app, page):
 def test_the_menu_leads_back_to_the_open_chat(app, page):
     ask(page)
     app.finish()
-    page.get_by_role("link", name="Results").click()
+    page.get_by_role("link", name="Graphs").click()
     page.get_by_role("link", name="Chat", exact=True).click()
     expect(page.locator(".asked-text")).to_have_text(SLEEP)
 
@@ -810,7 +880,7 @@ def test_workers_that_do_not_start(tmp_path, chrome):
 
 def test_a_phone_can_read_the_charts_and_see_the_spare(app, open_page):
     page = open_page(app, "results", width=390, height=844)
-    expect(page.locator(".chart")).to_have_count(3)
+    expect(page.locator(".chart")).to_have_count(5)
     for chart in page.locator(".chart svg").all():
         assert chart.evaluate("(svg) => 15 * svg.clientWidth / svg.viewBox.baseVal.width") > 14
     page.goto(app.home + "#/how")

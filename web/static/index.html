@@ -6,7 +6,8 @@
     js/main.js     which page is shown
     js/live.js     listens to web/server.py and keeps a picture of how things stand
     js/wall.js     the plugs
-    js/chat.js     js/use.js     js/how.js     js/results.js     js/history.js
+    js/chat.js     js/use.js     js/how.js     js/history.js
+    js/results.js  js/recorder.js  js/pulls.js      the graphs, and js/charts.js is what they share
 -->
 <html lang="en">
 <head>
@@ -46,6 +47,7 @@
       <p class="status" id="status"></p>
     </div>
     <ul class="sockets" id="sockets"></ul>
+    <a class="pulse" href="#/recorder" id="pulse" hidden></a>
     <div class="under">
       <p class="notice" id="wall-notice" role="status"></p>
       <p class="method-now" id="method-now"></p>
