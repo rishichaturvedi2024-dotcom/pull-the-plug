@@ -16,10 +16,12 @@ from pathlib import Path
 import psutil
 import pytest
 
+from plug import demo
 from plug.coordinator import Coordinator
 from plug.diary import Diary, name_of
 from plug.line import Line
 from plug.local import family, stop
+from plug.team import Team
 from tests.tiny_model import QUESTION, WORDS, library_answer
 
 # Every case starts one or two programs, so we do fewer than in test_kills.py.
@@ -184,6 +186,29 @@ def test_text_and_a_second_look(tmp_path):
         assert diary.history()[0]["finished"] is None
         diary.finish(number)
         assert diary.unfinished() == [] and diary.history()[0]["words"] == "Because é🌍"
+
+
+class PretendTeam:
+    """Has a model and a diary, but no workers."""
+
+    def __init__(self, diary, model):
+        self.diary, self.model, self.resumed = diary, model, []
+
+    def resume(self, entry):
+        self.resumed.append(entry["question"])
+        yield "the rest"
+
+
+def test_the_command_line_never_finishes_the_answer_of_another_model(tmp_path, capsys):
+    """Half an answer from one model and half from another would look fine, and be wrong."""
+    with Diary(tmp_path / "diary.db") as diary:
+        Team.new_entry(PretendTeam(diary, "small"), "Asked the small one?", [1], 9, True)
+        Team.new_entry(PretendTeam(diary, "big"), "Asked the big one?", [1], 9, True)
+        team = PretendTeam(diary, "big")
+        demo.resume(team, diary)
+        assert team.resumed == ["Asked the big one?"]
+        assert "1 more belongs to another model" in capsys.readouterr().out
+        assert [turn["finished"] for turn in diary.chat(1)] == [None], "it waits for its own model"
 
 
 def test_two_programs_with_one_diary(tmp_path):

@@ -109,7 +109,7 @@ class Team:
         ids = list(ids)
         if not ids or max_new < 1:
             raise ValueError("a question needs at least one token, and so does an answer")
-        number = self.diary.begin(question, ids, max_new, stop) if self.diary else None
+        number = self.diary.begin(question, ids, max_new, stop, model=self.model) if self.diary else None
         return {"number": number, "question": question, "ids": ids, "tokens": [],
                 "max_new": max_new, "stop": stop}
 

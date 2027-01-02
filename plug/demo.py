@@ -65,8 +65,13 @@ def twice(team, cluster, options):
 
 
 def resume(team, diary):
-    entries = diary.unfinished()
-    print(f"{len(entries)} unfinished conversations in the diary.\n")
+    unfinished = diary.unfinished()
+    # Only the model that began an answer can finish it. An old diary may not say which one it was.
+    entries = [entry for entry in unfinished if entry["model"] in (team.model, None)]
+    print(f"{len(entries)} unfinished conversations in the diary.")
+    if len(entries) < len(unfinished):
+        print(f"{len(unfinished) - len(entries)} more belongs to another model. Start with that one to finish it.")
+    print()
     for entry in entries:
         print(f"--- {entry['question']} ---\n")
         print(entry["words"], end=" [here it stopped] ")
