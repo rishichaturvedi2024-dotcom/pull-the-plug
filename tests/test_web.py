@@ -436,6 +436,30 @@ def test_a_spare_that_does_not_start_disturbs_nobody(demo, browser):
     assert len(demo.writer.spares) == 1
 
 
+def test_a_failed_answer_does_not_lose_the_new_spare(demo, browser, monkeypatch):
+    """The disk is full while a new spare is still starting. The next writer must get that spare,
+    or its program would sit in the memory and nobody would ever use it."""
+    gate, start = threading.Event(), demo.cluster.start_spare
+    monkeypatch.setattr(demo.cluster, "start_spare", lambda: (gate.wait(20), start())[1])
+    ask(browser, demo)
+    browser.post("/kill/1")
+    write(demo, 1)
+
+    def full(*anything):
+        raise OSError("the disk is full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(demo.diary, "write", full)
+        demo.may_write.release()
+        wait_until(lambda: "error" in types(demo.log))
+    threading.Timer(0.3, gate.set).start()      # the program needs a moment longer
+    wait_until(lambda: demo.doing is None)
+    assert browser.post("/method", json={"method": "auto"}).status_code == 200
+    wait_until(lambda: demo.doing is None)
+    wait_until(lambda: len(demo.cluster.alive) == 4)
+    assert set(demo.writer.workers + demo.writer.spares) >= demo.cluster.alive, "a program that nobody knows"
+
+
 def test_things_that_are_refused(browser, demo):
     assert browser.post("/ask", json={"question": "   "}).status_code == 409
     assert browser.post("/kill/1").status_code == 409       # nobody is writing

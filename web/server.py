@@ -204,10 +204,10 @@ class Demo:
             self.stopping = False
 
         def work():
-            try:
-                job(*details)
-            except Exception as problem:
-                self.happened({"type": "error", "text": str(problem)})
+            self.report_problems(job, *details)
+            if self.writer:                 # also after an answer that failed
+                self.doing = "starting a new spare"
+                self.report_problems(self.replace_spares)
             if self.writer or self.connection:      # if the start went wrong, we stay busy for ever
                 with self.lock:
                     self.doing = self.next_chat = None
@@ -216,6 +216,12 @@ class Demo:
                 self.never_started = True
 
         threading.Thread(target=work, daemon=True).start()
+
+    def report_problems(self, job, *details):
+        try:
+            job(*details)
+        except Exception as problem:
+            self.happened({"type": "error", "text": str(problem)})
 
     # ---- What the page can ask for
 
@@ -290,8 +296,6 @@ class Demo:
         if self.read_until_stopped(pieces, answers):
             for talk, entry in enumerate(entries):
                 self.compare(talk, tuple(entry["ids"]), answers[talk], alone=len(entries) == 1)
-        self.doing = "starting a new spare"
-        self.replace_spares()
 
     def read_until_stopped(self, pieces, answers):
         """Returns False if somebody pressed Stop."""
@@ -328,7 +332,6 @@ class Demo:
                                "pulls": len(turn["pauses"]), "clean": not self.recoveries})
         finally:
             self.again = None
-        self.replace_spares()
 
     def compare(self, talk, question, words, alone):
         """The same question must always give the same words, plug pulled or not, asked alone
@@ -350,7 +353,7 @@ class Demo:
                 del self.answers[next(iter(self.answers))]      # the oldest one
 
     def replace_spares_early(self):
-        """While the answer goes on. If it fails, write() tries again at the end and reports it."""
+        """While the answer goes on. If it fails, in_background() tries again at the end and reports it."""
         with suppress(Exception):
             self.replace_spares()
 
