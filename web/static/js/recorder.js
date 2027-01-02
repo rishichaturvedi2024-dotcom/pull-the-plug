@@ -25,13 +25,13 @@ export function showRecorder(page) {
     empty: h("p", {}, "There is no answer to look at yet. ", h("a", { href: "#/chat" }, "Ask something"), ", and come back here while it is being written."),
     names: h("div", { class: "names", "aria-hidden": "true" }), rows: h("div", { class: "rows" }),
     word: h("div", { class: "one-word", "aria-live": "polite" }), sums: h("div", { class: "sums" }),
-    speed: h("div"), behind: h("div"), behindSection: h("section", { class: "section" }),
+    speed: h("div"), behind: h("div"), which: [h("p", {}), h("p", {})], behindSection: h("section", { class: "section" }),
   };
   parts.scroller = h("div", { class: "scroller", tabindex: "0", role: "group", "aria-label": "The flight. Use the arrow keys to go from word to word." }, parts.rows);
   parts.behindSection.append(h("h2", {}, "How far behind the spare is"), h("p", {}, "A spare waits until there are enough new tokens, and then reads them in one go. So the line climbs and falls. " +
-    "If a plug is pulled, only this much has to be read. The line has a gap while there is no spare."), parts.behind);
+    "If a plug is pulled, only this much has to be read. The line has a gap while there is no spare."), parts.which[1], parts.behind);
   parts.full = h("div", {},
-    h("section", { class: "section" }, h("h2", {}, "The time for each word"), parts.speed),
+    h("section", { class: "section" }, h("h2", {}, "The time for each word"), parts.which[0], parts.speed),
     h("section", { class: "section" }, h("h2", {}, "Flight recorder"), h("p", {}, "Every word on its way through the workers. Time runs from left to right. Choose a block to see its word."), choices,
     h("div", { class: "flight" }, parts.names, parts.scroller),
     h("ul", { class: "legend" }, [["work", "computing"], ["way", "on the way"], ["spare", "a spare reading"], ["t1", "noticing a pulled plug"], ["t2", "getting the spare"]].map(([kind, name]) => h("li", {}, h("i", { class: kind }), name))),
@@ -57,7 +57,11 @@ function draw() {
   const flight = picture.flight;
   parts.empty.hidden = flight.words.length > 0;
   parts.full.hidden = !flight.words.length;
-  if (!flight.words.length) return;
+  if (!flight.words.length) {           // nothing yet, or somebody deleted it. Then no word may stay
+    for (const place of [parts.rows, parts.word, parts.speed, parts.behind]) place.replaceChildren();
+    drawn = null;
+    return;
+  }
   const fresh = drawn?.flight !== flight;
   if (fresh) {
     drawn = { flight, rows: new Map(), words: 0, reads: 0, pauses: 0, seconds: 0, start: flight.words[0].hops[0].began };
@@ -65,6 +69,8 @@ function draw() {
     parts.rows.replaceChildren(h("div", { class: "axis" }));
     parts.speed.replaceChildren();          // nobody reads a value of the answer before
     parts.names.replaceChildren(h("div", { class: "axis" }));
+    for (const word of flight.words) word.blocks = [];          // those of an earlier drawing
+    sayWhich(flight);
     for (const hop of flight.words[0].hops) row(hop.stage);
   }
   for (const word of flight.words.slice(drawn.words)) word.hops.forEach((hop) => visit(word, hop));
@@ -80,6 +86,16 @@ function draw() {
   drawSlowly();
   drawMoves();
   if (fresh) choose(flight.pauses.length ? flight.words.findIndex((word) => word.hops.some((hop) => hop.work === null)) : 0);
+}
+
+/** Two graphs have room for one answer only. */
+function sayWhich({ turns, words }) {
+  const number = (names, which) => names[which] ?? which + 1;
+  for (const place of parts.which) {
+    place.hidden = turns.length === 1;
+    place.textContent = `${number(["One", "Two", "Three"], turns.length - 1)} questions were asked together. ` +
+      `This is the ${number(["first", "second", "third"], words[0].talk)} answer.`;
+  }
 }
 
 /** The row of a worker, or of the spare that reads along with it. Spares come below all workers. */
@@ -145,7 +161,7 @@ function drawGraphs() {
   clearTimeout(waiting);
   waiting = 0;
   if (!parts.rows.isConnected) return;
-  const words = picture.flight.words.filter((word) => word.talk === 0);
+  const words = picture.flight.words.filter((word, _, all) => word.talk === all[0].talk);
   if (!words.length) return;
   renew(parts.speed, speedGraph(words));
   const stages = [...new Set(picture.flight.reads.map((read) => read.stage))].sort();
@@ -184,15 +200,15 @@ function speedGraph(words) {
 
 /** Tokens that the worker has read, and its spare has not. */
 function behindGraph(words, stage) {
-  const turn = picture.turns.get(picture.current[0]);
-  const reads = picture.flight.reads.filter((read) => read.stage === stage && read.talk === 0);
+  const { talk } = words[0], asked = picture.flight.asked[talk];
+  const reads = picture.flight.reads.filter((read) => read.stage === stage && read.talk === talk);
   const points = [];
   for (const word of words) {
     const end = word.hops.at(-1).began + word.hops.at(-1).ms / 1000;
     // Once a spare has taken a dead worker's place, there is none until the next one begins to read.
     const gone = picture.flight.pauses.findLast((pause) => pause.spareOf === stage && pause.time <= end);
     const known = reads.findLast((read) => read.began + read.ms / 1000 <= end && (!gone || read.began > gone.time));
-    if (known) points.push({ x: word.n, behind: Math.max(0, turn.asked + word.n - 1 - known.until) });
+    if (known) points.push({ x: word.n, behind: Math.max(0, asked + word.n - 1 - known.until) });
   }
   const most = Math.max(20, ...points.map((point) => point.behind));
   return plot({
@@ -215,7 +231,7 @@ function choose(number, scroll = true) {
   for (const each of word.blocks ?? []) each.classList.add("chosen");
   const lost = died(word);
   parts.word.replaceChildren(h("h3", {}, shown(word)), h("p", {},
-    `Word ${word.n}${picture.current.length > 1 ? ` of answer ${word.talk + 1}` : ""}. `,
+    `Word ${word.n}${picture.flight.turns.length > 1 ? ` of answer ${word.talk + 1}` : ""}. `,
     hops.map((hop) => `${workerName(hop.stage)}: ${hop.work === null ? "unplugged here" : inMs(hop.ms)}`).join(", "),
     lost ? `. Getting over it took ${(lost.ms / 1000).toFixed(2)} s.` : "."));
   drawMoves();
@@ -247,7 +263,7 @@ function drawSums() {
   const sums = [["work", "Workers computing", work], ["way", "On the way", visits - work]];
   // With several answers at once, a word also waits in line. That is not the coordinator's work.
   const rest = average((word) => word.ms) - visits;
-  sums.push(["rest", picture.current.length > 1 ? "Waiting in line" : "Coordinator: picking and saving", Math.max(0, rest)]);
+  sums.push(["rest", picture.flight.turns.length > 1 ? "Waiting in line" : "Coordinator: picking and saving", Math.max(0, rest)]);
   parts.sums.replaceChildren(h("p", {}, `The average of ${many(usual.length, "ordinary word")}.`),
     h("div", { class: "timeline" }, h("div", { class: "bar", "aria-hidden": "true" }, sums.map(([kind, , ms]) => h("i", { class: kind, style: `flex: ${ms} 0 0` }))),
       h("dl", {}, sums.map(([kind, name, ms]) => h("div", {}, h("dt", {}, h("i", { class: kind }), name), h("dd", {}, inMs(ms)))))));

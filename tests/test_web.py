@@ -170,7 +170,7 @@ class FakeCoordinator:
         self.tell("token", n=n, id=n, text=text, ms=40, hops=self.hops, **talk)
         self.hops = []
         if n % 4 == 0 and self.spares:
-            self.tell("followed", stage=1, talk=0, tokens=4, began=time.time(), ms=20)
+            self.tell("followed", stage=1, talk=talk.get("talk", 0), tokens=4, until=29 + n, began=time.time(), ms=20)
 
     def finish(self, entry, tokens, stopped=False, **talk):
         self.diary.finish(entry["number"], stopped)

@@ -655,6 +655,41 @@ def test_a_graph_goes_on_while_somebody_reads_it(app, open_page):
     app.finish()
 
 
+def test_the_graphs_are_still_there_after_a_check(app, page, open_page):
+    ask(page)
+    app.finish()
+    page.get_by_role("button", name="Check the words").click()
+    app.finish()
+    expect(last_answer(page)).to_be_visible()
+    for later in (page, open_page(app)):            # the open page, and one that is opened now
+        later.goto(app.home + "#/recorder")
+        expect(later.locator(".behind")).to_have_count(1)
+        expect(later.locator(".one-word h3")).to_have_text("“Sleep”")
+
+
+def test_the_words_of_a_deleted_chat_leave_the_graphs(app, open_page):
+    page = open_page(app, "recorder")
+    ask_from(app, 3)
+    expect(page.locator(".one-word h3")).to_have_text("“Sleep”")
+    app.finish()
+    app.demo.forget(1)
+    expect(page.get_by_text("There is no answer to look at yet")).to_be_visible()
+    expect(page.locator(".one-word h3")).to_have_count(0)
+
+
+def test_the_graphs_of_three_answers(app, open_page):
+    page = open_page(app, "recorder")
+    app.demo.ask(["First", "Second", "Third"])
+    app.write(9)
+    expect(page.locator(".block.way")).to_have_count(9 * 3)
+    expect(page.locator(".word-bar")).to_have_count(3)
+    expect(page.get_by_text("Three questions were asked together. This is the first answer.")).to_have_count(2)
+    app.finish()
+    app.demo.forget(1)          # its graphs make place for the next answer
+    expect(page.get_by_text("This is the second answer.")).to_have_count(2)
+    expect(page.locator(".one-word p")).to_contain_text("of answer 2")
+
+
 def ask_from(app, words):
     """Somebody asks on another device, and the answer has got this far."""
     app.demo.ask([SLEEP])

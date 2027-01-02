@@ -3,7 +3,7 @@
 import { attempt, call, h, many, skeleton, workerName } from "./tools.js";
 import { bars, evenly, graphSection, graphTabs, inMs, middle, numbersTable, plot, roundTicks } from "./charts.js";
 
-const SECONDS = [0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100];
+const SECONDS = [0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100, 300, 1000];
 
 export async function showPulls(page) {
   const inner = h("div", { class: "inner" }, graphTabs("pulls"), h("h1", {}, "Your plugs"), skeleton());
@@ -35,7 +35,7 @@ function dots(all) {
   const times = all.map((pull) => pull.seconds);
   const low = SECONDS.findLast((each) => each <= Math.min(...times)) ?? SECONDS[0], high = SECONDS.find((each) => each >= Math.max(...times)) ?? SECONDS.at(-1);
   const most = Math.max(20, ...all.map((pull) => pull.replayed));
-  const place = (time) => Math.log(Math.max(time, low) / low) / Math.log(high / low || 2);
+  const place = (time) => Math.log(Math.max(time, low) / low) / (Math.log(high / low) || 1);
   return plot({
     label: "Every pulled plug: how much had to be read again, and how long the pause was",
     across: { place: evenly(0, most * 1.03), ticks: roundTicks(most).map((each, i, every) => [each, i === every.length - 1 ? `${each} tokens` : each]) }, ends: 34,

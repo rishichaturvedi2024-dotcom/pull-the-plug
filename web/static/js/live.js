@@ -17,11 +17,17 @@ export const picture = {
   current: [],          // the numbers of the turns that are being written, or were last
   turns: new Map(),     // every turn that we saw being written, by its number, see makeTurn()
   lastWord: 0,          // when the newest word came
-  flight: { words: [], pauses: [], reads: [] },         // the newest answer in detail, for recorder.js
+  flight: newFlight(),  // the newest answer in detail, for recorder.js
   losses: [], pauses: [],       // the plugs pulled and the recoveries during this answer
   check: null,          // { turn, tokens, of } while an answer is written once more
   problem: "",
 };
+
+/** It stays after the answer, also while that is checked. So it cannot ask `current` about anything.
+    asked: how many tokens each question had. A "talk" is the place of an answer in `turns`. */
+function newFlight(turns = []) {
+  return { turns, asked: [], words: [], pauses: [], reads: [] };
+}
 
 let serverTime = 0;     // the server's clock when it last spoke, in seconds
 let arrived = 0;        // our own clock at that moment, in milliseconds
@@ -130,7 +136,7 @@ const changes = {
   asked(event) {                // "saved" holds the words that were written before a crash
     Object.assign(picture, {
       phase: picture.phase === "loading" ? "loading" : "reading", free: false, current: event.turns,
-      lastWord: event.time, losses: [], pauses: [], problem: "", flight: { words: [], pauses: [], reads: [] },
+      lastWord: event.time, losses: [], pauses: [], problem: "", flight: newFlight(event.turns),
     });
     event.turns.forEach((number, i) => picture.turns.set(number, makeTurn({
       number, chat: event.chats[i], question: event.questions[i],
@@ -141,6 +147,7 @@ const changes = {
   },
   question(event) {             // the workers begin to read
     Object.assign(picture.turns.get(event.turn), { asked: event.tokens, known: event.known ?? 0 });
+    picture.flight.asked[event.talk ?? 0] = event.tokens;
     picture.phase = "reading";
   },
   token(event) {
@@ -229,6 +236,8 @@ const changes = {
       if (!picture.turns.has(number)) continue;
       Object.assign(picture.turns.get(number), { deleted: true, question: "", title: null, words: "", marks: [] });
     }
+    const { flight } = picture, stays = (each) => !event.turns.includes(flight.turns[each.talk]);
+    if (!flight.words.every(stays)) picture.flight = { ...flight, words: flight.words.filter(stays), reads: flight.reads.filter(stays) };
   },
   error(event) {
     const never = ["loading", "broken"].includes(picture.phase);        // it did not even start
