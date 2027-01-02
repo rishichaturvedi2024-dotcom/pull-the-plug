@@ -39,7 +39,11 @@ export function connect() {
     arrived = performance.now();
     for (const event of news.events) changes[event.type]?.(event);
     if (catchingUp) {           // the words of older turns were left out, so get those from the diary
-      for (const number of picture.turns.keys()) if (!picture.current.includes(number)) picture.turns.delete(number);
+      for (const [number, { same, clean }] of picture.turns) {
+        if (picture.current.includes(number)) continue;
+        if (same === null) picture.turns.delete(number);
+        else picture.turns.set(number, { same, clean });        // the diary does not know the result of a check
+      }
     }
     document.body.classList.remove("page-is-lost");
     document.getElementById("lost").textContent = "";

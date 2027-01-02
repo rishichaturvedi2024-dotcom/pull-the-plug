@@ -307,6 +307,22 @@ def test_checking_the_words(app, page, honest):
     expect(page.locator(".verdict")).to_contain_text("Word for word the same" if honest else "that is a bug")
 
 
+def test_the_proof_is_still_there_after_a_reload(app, page):
+    """The words of an older answer come from the diary then, but the result of its check does not."""
+    ask(page)
+    app.finish()
+    page.get_by_role("button", name="Check the words").click()
+    app.finish()
+    expect(page.locator(".verdict")).to_contain_text("Word for word the same")
+    ask(page, "Why?")
+    app.finish()
+    expect(page.locator(".turn")).to_have_count(2)
+    page.reload()
+    expect(page.locator(".turn")).to_have_count(2)
+    expect(page.locator(".turn").first.locator(".verdict")).to_contain_text("Word for word the same")
+    expect(page.locator(".turn").first.locator(".answer")).to_have_text(OTHER_ANSWERS[SLEEP])
+
+
 def test_a_check_with_a_pulled_plug_says_so(app, page):
     ask(page)
     app.write(3)
